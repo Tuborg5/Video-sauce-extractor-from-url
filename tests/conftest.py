@@ -2,12 +2,39 @@
 
 from __future__ import annotations
 
+import struct
 import threading
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Iterator
 from urllib.parse import urlparse
 
 import pytest
+
+
+def _make_sample_png(width: int = 320, height: int = 180) -> bytes:
+    """Create a valid RGB PNG image with a gradient and play-bar accent using stdlib only."""
+    rows = bytearray()
+    for y in range(height):
+        rows.append(0)  # filter type 0
+        for x in range(width):
+            r = int(20 + 110 * (x / width))
+            g = int(30 + 95 * (y / height))
+            b = int(95 + 140 * ((x + y) / (width + height)))
+            if 125 <= x <= 195 and 60 <= y <= 120:
+                r, g, b = 99, 102, 241
+            rows.extend((r, g, b))
+
+    def _chunk(tag: bytes, data: bytes) -> bytes:
+        crc = zlib.crc32(tag + data) & 0xFFFFFFFF
+        return struct.pack("!I", len(data)) + tag + data + struct.pack("!I", crc)
+
+    ihdr = struct.pack("!IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    idat = zlib.compress(bytes(rows), level=6)
+    return b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", idat) + _chunk(b"IEND", b"")
+
+
+_THUMBNAIL_PNG_BYTES = _make_sample_png()
 
 _PRIMARY_MP4_BYTES = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom" + (b"\x00" * (600 * 1024))
 _SMALL_MP4_BYTES = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom" + (b"\x00" * (150 * 1024))
@@ -124,10 +151,25 @@ def _make_handler(get_secondary_url):
 
             if path == "/direct-mp4":
                 self._send_html(
-                    """<!doctype html><html><body>
+                    """<!doctype html><html><head><title>Sample Feature Video</title></head><body>
                     <video width="1280" height="720" controls poster="/poster.jpg">
                       <source src="/media/main_720p.mp4" type="video/mp4">
                     </video></body></html>"""
+                )
+            elif path == "/og-image-video":
+                self._send_html(
+                    """<!doctype html><html><head>
+                    <title>OG Image Demo Video</title>
+                    <meta property="og:image" content="/thumbs/og.png">
+                    </head><body>
+                    <video width="1280" height="720" src="/media/main_720p.mp4"></video>
+                    </body></html>"""
+                )
+            elif path == "/no-poster-video":
+                self._send_html(
+                    """<!doctype html><html><head><title>No Poster Video</title></head><body>
+                    <video width="320" height="180" style="display:block; background:#312e81;" src="/media/main_720p.mp4"></video>
+                    </body></html>"""
                 )
             elif path == "/meta-tags":
                 self._send_html(
@@ -254,6 +296,8 @@ def _make_handler(get_secondary_url):
                 self._send_bytes(_TS_SEGMENT_BYTES, "video/mp2t", send_body=send_body)
             elif path == "/streams/manifest.mpd":
                 self._send_bytes(_DASH_MPD.encode("utf-8"), "application/dash+xml", send_body=send_body)
+            elif path in ("/poster.jpg", "/thumbs/og.png"):
+                self._send_bytes(_THUMBNAIL_PNG_BYTES, "image/png", send_body=send_body)
             elif path == "/streams/drm.mpd":
                 self._send_bytes(_DRM_DASH_MPD.encode("utf-8"), "application/dash+xml", send_body=send_body)
             else:
@@ -261,6 +305,12 @@ def _make_handler(get_secondary_url):
                 self.end_headers()
 
     return Handler
+
+
+@pytest.fixture(scope="session")
+def sample_png_bytes() -> bytes:
+    """Return valid multi-color PNG bytes for thumbnail and GUI tests."""
+    return _THUMBNAIL_PNG_BYTES
 
 
 @pytest.fixture(scope="session")

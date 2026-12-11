@@ -96,3 +96,6 @@ class ExtractionResult:
     blob_urls_detected: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     error: str | None = None
+    page_title: str | None = None
+    thumbnail_url: str | None = None
+    thumbnail_bytes: bytes | None = None

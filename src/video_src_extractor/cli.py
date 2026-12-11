@@ -32,6 +32,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Run an interactive prompt loop to scan multiple URLs.",
     )
     parser.add_argument(
+        "--gui",
+        action="store_true",
+        help="Launch the PyQt6 desktop graphical interface.",
+    )
+    parser.add_argument(
         "--format",
         choices=("markdown", "json"),
         default="markdown",
@@ -91,6 +96,11 @@ def _exit_code_for_result(result) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    if args.gui:
+        from .gui import launch_gui
+
+        return launch_gui(initial_url=args.url)
 
     logging.basicConfig(
         level=logging.INFO if args.verbose else logging.WARNING,

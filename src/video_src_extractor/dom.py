@@ -229,6 +229,101 @@ async def inspect_frame_dom(
     return candidates, blob_urls, iframe_urls
 
 
+_THUMBNAIL_INSPECT_SCRIPT = """
+(isMainFrame) => {
+  const posters = [];
+  const jsonldThumbs = [];
+  const metaThumbs = [];
+
+  for (const v of document.querySelectorAll('video')) {
+    const poster = (v.getAttribute('poster') || '').trim();
+    if (poster) {
+      const isLoopBg = Boolean(v.autoplay && v.muted && v.loop);
+      posters.push({ url: poster, isLoopBg });
+    }
+  }
+
+  if (isMainFrame) {
+    const pushThumb = (val) => {
+      if (!val) return;
+      if (typeof val === 'string' && val.trim()) {
+        jsonldThumbs.push(val.trim());
+      } else if (Array.isArray(val)) {
+        val.forEach(pushThumb);
+      } else if (typeof val === 'object' && typeof val.url === 'string' && val.url.trim()) {
+        jsonldThumbs.push(val.url.trim());
+      }
+    };
+
+    for (const script of document.querySelectorAll('script[type="application/ld+json"]')) {
+      try {
+        const data = JSON.parse(script.textContent || '');
+        const walk = (node) => {
+          if (!node || typeof node !== 'object') return;
+          if (Array.isArray(node)) { node.forEach(walk); return; }
+          const t = node['@type'];
+          const isVideoObj = t === 'VideoObject' || (Array.isArray(t) && t.includes('VideoObject'));
+          if (isVideoObj && node.thumbnailUrl) {
+            pushThumb(node.thumbnailUrl);
+          }
+          for (const v of Object.values(node)) walk(v);
+        };
+        walk(data);
+      } catch (_) {}
+    }
+
+    const getMeta = (attr, name) => {
+      const el = document.querySelector(`meta[${attr}="${name}"]`);
+      return el ? (el.getAttribute('content') || '').trim() : '';
+    };
+    for (const [attr, name] of [
+      ['property', 'og:image:secure_url'],
+      ['property', 'og:image'],
+      ['name', 'og:image'],
+      ['name', 'twitter:image'],
+      ['property', 'twitter:image'],
+    ]) {
+      const val = getMeta(attr, name);
+      if (val) metaThumbs.push(val);
+    }
+  }
+
+  // Priority: non-loop <video poster>, JSON-LD thumbnailUrl, og:image/twitter:image, loop <video poster>
+  const ordered = [
+    ...posters.filter(p => !p.isLoopBg).map(p => p.url),
+    ...jsonldThumbs,
+    ...metaThumbs,
+    ...posters.filter(p => p.isLoopBg).map(p => p.url),
+  ];
+
+  return {
+    baseURI: document.baseURI || window.location.href,
+    urls: ordered,
+  };
+}
+"""
+
+
+async def inspect_frame_thumbnails(
+    frame,
+    *,
+    is_main_frame: bool = False,
+) -> list[str]:
+    """Extract ordered candidate thumbnail URLs (<video poster>, JSON-LD, og:image, twitter:image)."""
+    try:
+        data = await frame.evaluate(_THUMBNAIL_INSPECT_SCRIPT, is_main_frame)
+    except Exception:
+        return []
+
+    base_url = data.get("baseURI") or frame.url or ""
+    results: list[str] = []
+    for raw in data.get("urls", []):
+        resolved = _resolve_preserving_signed(str(raw), base_url)
+        if resolved.startswith(("http://", "https://")) and resolved not in results:
+            results.append(resolved)
+    return results
+
+
 async def trigger_playback_in_frame(frame) -> bool:
     """
     Locate visible play buttons, overlays, or <video> containers and click them.

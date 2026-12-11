@@ -10,7 +10,7 @@ from urllib.parse import urlparse
 import httpx
 from playwright.async_api import Response, TimeoutError as PlaywrightTimeoutError, async_playwright
 
-from .dom import inspect_frame_dom, trigger_playback_in_frame
+from .dom import inspect_frame_dom, inspect_frame_thumbnails, trigger_playback_in_frame
 from .drm import collect_eme_signals, detect_license_request, detect_page_restrictions, EME_OBSERVER_INIT_SCRIPT
 from .filters import (
     MIN_PRIMARY_VIDEO_BYTES,
@@ -34,7 +34,7 @@ from .models import (
     MediaFormat,
     MediaSource,
 )
-from .validator import validate_media_url
+from .validator import _build_cookie_header, validate_media_url
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +53,7 @@ class ExtractionConfig:
     headless: bool = True
     verify_urls: bool = True
     user_agent: str | None = None
+    capture_thumbnail: bool = False
 
 
 def _validate_target_url(url: str) -> str:
@@ -127,6 +128,60 @@ def _merge_drm_signals(existing: list[DrmSignal], incoming: list[DrmSignal]) -> 
             existing.append(sig)
 
 
+async def _capture_fallback_screenshot(page) -> bytes | None:
+    """Capture a PNG screenshot of a visible <video> element or the viewport as fallback."""
+    for frame in page.frames:
+        if frame != page.main_frame and should_skip_iframe_url(frame.url):
+            continue
+        try:
+            locator = frame.locator("video")
+            count = min(await locator.count(), 3)
+        except Exception:
+            continue
+        for idx in range(count):
+            el = locator.nth(idx)
+            try:
+                if not await el.is_visible():
+                    continue
+                box = await el.bounding_box()
+                if not box or box["width"] < 80 or box["height"] < 45:
+                    continue
+                return await el.screenshot(type="png", timeout=2500)
+            except Exception:
+                continue
+    try:
+        return await page.screenshot(type="png", full_page=False)
+    except Exception:
+        return None
+
+
+async def _download_thumbnail_bytes(
+    url: str,
+    *,
+    page_url: str,
+    user_agent: str,
+    cookies: list[dict],
+    client: httpx.AsyncClient,
+) -> bytes | None:
+    """Download a thumbnail image URL (up to 5 MB) using browser UA, Referer, and cookies."""
+    headers: dict[str, str] = {"User-Agent": user_agent, "Referer": page_url}
+    cookie_hdr = _build_cookie_header(url, cookies)
+    if cookie_hdr:
+        headers["Cookie"] = cookie_hdr
+    try:
+        resp = await client.get(url, headers=headers, follow_redirects=True)
+    except httpx.HTTPError:
+        return None
+    if resp.status_code != 200:
+        return None
+    ct = resp.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if ct and not ct.startswith("image/"):
+        return None
+    if not resp.content or len(resp.content) > 5 * 1024 * 1024:
+        return None
+    return resp.content
+
+
 async def extract_media_async(
     target_url: str,
     config: ExtractionConfig | None = None,
@@ -149,10 +204,13 @@ async def extract_media_async(
     captured_by_url: dict[str, CapturedRequest] = {}
     dom_candidates: list[DomMediaCandidate] = []
     blob_urls: list[str] = []
+    thumbnail_urls: list[str] = []
     drm_signals: list[DrmSignal] = []
     notes: list[str] = []
     pending_tasks: list[asyncio.Task] = []
     cookies: list[dict] = []
+    clean_page_title: str | None = None
+    fallback_screenshot: bytes | None = None
 
     try:
         async with async_playwright() as pw:
@@ -247,6 +305,7 @@ async def extract_media_async(
                     page_title = await page.title()
                 except Exception:
                     page_title = ""
+                clean_page_title = page_title.strip() or None
                 try:
                     body_text = await page.inner_text("body")
                 except Exception:
@@ -266,6 +325,7 @@ async def extract_media_async(
                             status=ExtractionStatus.NO_VIDEO_FOUND,
                             drm_signals=drm_signals,
                             notes=notes,
+                            page_title=clean_page_title,
                         )
                     if any(s.kind == "paywall" for s in page_restrictions):
                         return ExtractionResult(
@@ -273,6 +333,7 @@ async def extract_media_async(
                             status=ExtractionStatus.FAILED_DRM_PROTECTED,
                             drm_signals=drm_signals,
                             notes=[s.detail for s in page_restrictions],
+                            page_title=clean_page_title,
                         )
 
                 # Step 1: Static & DOM Inspection across main frame and loaded child frames
@@ -286,6 +347,10 @@ async def extract_media_async(
                         for b in blobs:
                             if b not in blob_urls:
                                 blob_urls.append(b)
+                        thumbs = await inspect_frame_thumbnails(frame, is_main_frame=is_main)
+                        for t_url in thumbs:
+                            if t_url not in thumbnail_urls:
+                                thumbnail_urls.append(t_url)
 
                 await _scan_all_frames()
                 await _flush_tasks(pending_tasks)
@@ -305,6 +370,8 @@ async def extract_media_async(
                         drm_signals=drm_signals,
                         blob_urls_detected=blob_urls,
                         notes=[s.detail for s in drm_signals],
+                        page_title=clean_page_title,
+                        thumbnail_url=thumbnail_urls[0] if thumbnail_urls else None,
                     )
 
                 # Step 3: Playback Triggering (if no primary non-blob media found initially)
@@ -338,6 +405,8 @@ async def extract_media_async(
                     _merge_drm_signals(drm_signals, await collect_eme_signals(page))
 
                 await _flush_tasks(pending_tasks)
+                if cfg.capture_thumbnail and (captured_by_url or dom_candidates or blob_urls):
+                    fallback_screenshot = await _capture_fallback_screenshot(page)
                 cookies = await context.cookies()
             finally:
                 await browser.close()
@@ -366,6 +435,13 @@ async def extract_media_async(
             if analysis.encryption_note:
                 notes.append(analysis.encryption_note)
 
+    primary_thumbnail_url = thumbnail_urls[0] if thumbnail_urls else None
+    if primary_thumbnail_url is None:
+        for cand in dom_candidates:
+            if cand.poster and cand.poster.startswith(("http://", "https://")) and not cand.is_loop_background:
+                primary_thumbnail_url = cand.poster
+                break
+
     if any(s.kind in ("eme", "hls_drm", "dash_drm", "license_request", "paywall") for s in drm_signals):
         return ExtractionResult(
             target_url=clean_url,
@@ -373,6 +449,8 @@ async def extract_media_async(
             drm_signals=drm_signals,
             blob_urls_detected=blob_urls,
             notes=[s.detail for s in drm_signals],
+            page_title=clean_page_title,
+            thumbnail_url=primary_thumbnail_url,
         )
 
     raw_sources: list[MediaSource] = []
@@ -486,6 +564,8 @@ async def extract_media_async(
                 drm_signals=drm_signals,
                 blob_urls_detected=blob_urls,
                 notes=[s.detail for s in drm_signals],
+                page_title=clean_page_title,
+                thumbnail_url=primary_thumbnail_url,
             )
 
         filtered_sources, post_notes = deduplicate_and_filter_sources(
@@ -494,6 +574,25 @@ async def extract_media_async(
         for n in post_notes:
             if n not in notes:
                 notes.append(n)
+
+    thumbnail_bytes: bytes | None = None
+    if cfg.capture_thumbnail:
+        if primary_thumbnail_url:
+            async with httpx.AsyncClient(timeout=min(cfg.timeout_seconds, 10.0)) as thumb_client:
+                for cand_thumb in thumbnail_urls or [primary_thumbnail_url]:
+                    downloaded = await _download_thumbnail_bytes(
+                        cand_thumb,
+                        page_url=clean_url,
+                        user_agent=user_agent,
+                        cookies=cookies,
+                        client=thumb_client,
+                    )
+                    if downloaded:
+                        thumbnail_bytes = downloaded
+                        primary_thumbnail_url = cand_thumb
+                        break
+        if thumbnail_bytes is None and fallback_screenshot is not None and filtered_sources:
+            thumbnail_bytes = fallback_screenshot
 
     if blob_urls and not filtered_sources:
         notes.append(
@@ -514,6 +613,9 @@ async def extract_media_async(
         drm_signals=drm_signals,
         blob_urls_detected=blob_urls,
         notes=notes,
+        page_title=clean_page_title,
+        thumbnail_url=primary_thumbnail_url,
+        thumbnail_bytes=thumbnail_bytes,
     )
 
 

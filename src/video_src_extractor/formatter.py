@@ -111,6 +111,7 @@ def format_markdown_report(result: ExtractionResult) -> str:
 def format_json_report(result: ExtractionResult) -> str:
     """Serialize an ExtractionResult as formatted JSON."""
     payload = asdict(result)
+    payload.pop("thumbnail_bytes", None)
     payload["status"] = result.status.value
     for src in payload["sources"]:
         if isinstance(src.get("media_format"), MediaFormat):
