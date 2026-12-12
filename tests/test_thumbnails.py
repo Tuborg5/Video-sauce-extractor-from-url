@@ -13,7 +13,12 @@ from video_src_extractor.models import ExtractionStatus
 
 @pytest.mark.asyncio
 async def test_thumbnail_from_video_poster_and_json_excludes_bytes(fixture_server):
-    cfg = ExtractionConfig(timeout_seconds=15.0, interaction_wait_seconds=0.6, capture_thumbnail=True)
+    cfg = ExtractionConfig(
+        timeout_seconds=15.0,
+        interaction_wait_seconds=0.6,
+        capture_thumbnail=True,
+        allow_private_networks=True,
+    )
     res = await extract_media_async(f"{fixture_server.base_url}/direct-mp4", config=cfg)
 
     assert res.status == ExtractionStatus.SUCCESS
@@ -30,7 +35,12 @@ async def test_thumbnail_from_video_poster_and_json_excludes_bytes(fixture_serve
 
 @pytest.mark.asyncio
 async def test_thumbnail_from_og_image_meta_tag(fixture_server):
-    cfg = ExtractionConfig(timeout_seconds=15.0, interaction_wait_seconds=0.6, capture_thumbnail=True)
+    cfg = ExtractionConfig(
+        timeout_seconds=15.0,
+        interaction_wait_seconds=0.6,
+        capture_thumbnail=True,
+        allow_private_networks=True,
+    )
     res = await extract_media_async(f"{fixture_server.base_url}/og-image-video", config=cfg)
 
     assert res.status == ExtractionStatus.SUCCESS
@@ -42,7 +52,12 @@ async def test_thumbnail_from_og_image_meta_tag(fixture_server):
 
 @pytest.mark.asyncio
 async def test_thumbnail_falls_back_to_playwright_element_screenshot(fixture_server):
-    cfg = ExtractionConfig(timeout_seconds=15.0, interaction_wait_seconds=0.6, capture_thumbnail=True)
+    cfg = ExtractionConfig(
+        timeout_seconds=15.0,
+        interaction_wait_seconds=0.6,
+        capture_thumbnail=True,
+        allow_private_networks=True,
+    )
     res = await extract_media_async(f"{fixture_server.base_url}/no-poster-video", config=cfg)
 
     assert res.status == ExtractionStatus.SUCCESS

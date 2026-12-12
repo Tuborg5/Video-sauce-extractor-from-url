@@ -47,6 +47,7 @@ from .extractor import ExtractionConfig, extract_media
 from .formatter import _build_download_commands, format_json_report, format_markdown_report
 from .media_player import MediaPlayerWidget
 from .models import ExtractionResult, ExtractionStatus, MediaSource
+from .security import is_safe_image_bytes
 
 THUMBNAIL_WIDTH = 300
 THUMBNAIL_HEIGHT = 169
@@ -490,7 +491,7 @@ class ThumbnailPreview(QLabel):
         badge_text: str | None = None,
         empty_message: str = "No thumbnail available",
     ) -> bool:
-        if not data:
+        if not data or not is_safe_image_bytes(data):
             self.set_placeholder(empty_message)
             return False
 
@@ -672,8 +673,14 @@ class ExtractionWorker(QThread):
 class MainWindow(QMainWindow):
     """Main desktop window for video-src-extractor."""
 
-    def __init__(self, initial_url: str | None = None) -> None:
+    def __init__(
+        self,
+        initial_url: str | None = None,
+        *,
+        allow_private_networks: bool = False,
+    ) -> None:
         super().__init__()
+        self._allow_private_networks = allow_private_networks
         self.setWindowTitle("Video Source Extractor")
         self.resize(1040, 720)
         self.setMinimumSize(860, 600)
@@ -885,7 +892,9 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self.sources_scroll)
 
         # Page 1: Integrated Media Player
-        self.media_player = MediaPlayerWidget()
+        self.media_player = MediaPlayerWidget(
+            allow_private_networks=self._allow_private_networks
+        )
         self.stack.addWidget(self.media_player)
 
         # Page 2: Monospace Full Report
@@ -923,6 +932,7 @@ class MainWindow(QMainWindow):
             headless=not self.headful_checkbox.isChecked(),
             verify_urls=self.verify_checkbox.isChecked(),
             capture_thumbnail=self.thumbnail_checkbox.isChecked(),
+            allow_private_networks=self._allow_private_networks,
         )
 
     def _clear_sources_layout(self) -> None:

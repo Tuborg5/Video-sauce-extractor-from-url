@@ -83,9 +83,10 @@ _DRM_DASH_MPD = """<?xml version="1.0" encoding="UTF-8"?>
 class FixtureServer:
     """Wrapper holding two local HTTP servers for same-origin and cross-origin tests."""
 
-    def __init__(self, primary_port: int, secondary_port: int) -> None:
+    def __init__(self, primary_port: int, secondary_port: int, tracker: dict) -> None:
         self.primary_port = primary_port
         self.secondary_port = secondary_port
+        self._tracker = tracker
 
     @property
     def base_url(self) -> str:
@@ -95,13 +96,39 @@ class FixtureServer:
     def secondary_url(self) -> str:
         return f"http://127.0.0.1:{self.secondary_port}"
 
+    def reset_tracking(self) -> None:
+        with self._tracker["lock"]:
+            self._tracker["counts"].clear()
+            self._tracker["headers"].clear()
 
-def _make_handler(get_secondary_url):
+    def count_for(self, path: str) -> int:
+        with self._tracker["lock"]:
+            return self._tracker["counts"].get(path, 0)
+
+    def headers_for(self, path: str) -> list[dict[str, str]]:
+        with self._tracker["lock"]:
+            return list(self._tracker["headers"].get(path, []))
+
+
+def _make_handler(get_secondary_url, tracker: dict):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args) -> None:  # noqa: A002
             return
 
-        def _send_bytes(self, data: bytes, content_type: str, send_body: bool = True) -> None:
+        def _record(self, path: str) -> None:
+            with tracker["lock"]:
+                tracker["counts"][path] = tracker["counts"].get(path, 0) + 1
+                tracker["headers"].setdefault(path, []).append(
+                    {k.lower(): v for k, v in self.headers.items()}
+                )
+
+        def _send_bytes(
+            self,
+            data: bytes,
+            content_type: str,
+            send_body: bool = True,
+            extra_headers: dict[str, str] | None = None,
+        ) -> None:
             range_hdr = self.headers.get("Range")
             total = len(data)
             if range_hdr and range_hdr.startswith("bytes="):
@@ -117,9 +144,15 @@ def _make_handler(get_secondary_url):
                 self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
                 self.send_header("Accept-Ranges", "bytes")
                 self.send_header("Access-Control-Allow-Origin", "*")
+                if extra_headers:
+                    for hk, hv in extra_headers.items():
+                        self.send_header(hk, hv)
                 self.end_headers()
                 if send_body:
-                    self.wfile.write(chunk)
+                    try:
+                        self.wfile.write(chunk)
+                    except (BrokenPipeError, ConnectionResetError):
+                        pass
                 return
 
             self.send_response(200)
@@ -127,9 +160,15 @@ def _make_handler(get_secondary_url):
             self.send_header("Content-Length", str(total))
             self.send_header("Accept-Ranges", "bytes")
             self.send_header("Access-Control-Allow-Origin", "*")
+            if extra_headers:
+                for hk, hv in extra_headers.items():
+                    self.send_header(hk, hv)
             self.end_headers()
             if send_body:
-                self.wfile.write(data)
+                try:
+                    self.wfile.write(data)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
 
         def _send_html(self, html: str, status: int = 200) -> None:
             body = html.encode("utf-8")
@@ -138,6 +177,15 @@ def _make_handler(get_secondary_url):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+
+        def do_OPTIONS(self) -> None:  # noqa: N802
+            parsed = urlparse(self.path)
+            self._record(f"OPTIONS:{parsed.path}")
+            self.send_response(204)
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Range, X-Custom-Header")
+            self.end_headers()
 
         def do_HEAD(self) -> None:  # noqa: N802
             self._handle(send_body=False)
@@ -148,6 +196,7 @@ def _make_handler(get_secondary_url):
         def _handle(self, send_body: bool) -> None:
             parsed = urlparse(self.path)
             path = parsed.path
+            self._record(path)
 
             if path == "/direct-mp4":
                 self._send_html(
@@ -282,6 +331,109 @@ def _make_handler(get_secondary_url):
                 )
             elif path == "/no-video":
                 self._send_html("<!doctype html><html><body><p>Just an article.</p></body></html>")
+            elif path == "/options-preflight":
+                sec = get_secondary_url()
+                self._send_html(
+                    f"""<!doctype html><html><body>
+                    <video id="v"></video>
+                    <script>
+                      (async () => {{
+                        await fetch('{sec}/streams/master.m3u8', {{method: 'OPTIONS'}});
+                        const r = await fetch('{sec}/streams/master.m3u8');
+                        await r.text();
+                      }})();
+                    </script></body></html>"""
+                )
+            elif path == "/shadow-dom-video":
+                self._send_html(
+                    """<!doctype html><html><body>
+                    <div id="host"></div>
+                    <script>
+                      const host = document.getElementById('host');
+                      const root = host.attachShadow({mode: 'open'});
+                      const v = document.createElement('video');
+                      v.width = 1280;
+                      v.height = 720;
+                      v.src = '/media/main_720p.mp4';
+                      root.appendChild(v);
+                    </script></body></html>"""
+                )
+            elif path == "/programmatic-play":
+                self._send_html(
+                    """<!doctype html><html><body>
+                    <video id="v" width="640" height="360"></video>
+                    <script>
+                      const v = document.getElementById('v');
+                      v.addEventListener('play', () => {
+                        fetch('/streams/master.m3u8').then(r => r.text());
+                      });
+                    </script></body></html>"""
+                )
+            elif path == "/clickjack-and-popup":
+                self._send_html(
+                    """<!doctype html><html><body>
+                    <a href="/evil-nav" download="malware.exe">
+                      <button class="vjs-big-play-button">Fake Download Play</button>
+                    </a>
+                    <div style="position:relative; width:200px; height:60px;">
+                      <button class="plyr__control--overlaid" style="width:200px;height:60px;">Covered</button>
+                      <a href="/evil-nav" style="position:absolute;inset:0;z-index:10;display:block;">overlay</a>
+                    </div>
+                    <button aria-label="Play video" onclick="window.open('/popup-trap'); fetch('/media/main_720p.mp4');">Real Play</button>
+                    </body></html>"""
+                )
+            elif path in ("/evil-nav", "/popup-trap"):
+                self._send_html("<!doctype html><html><body>Trap</body></html>")
+            elif path == "/redirect-to-secondary":
+                sec = get_secondary_url()
+                self.send_response(302)
+                self.send_header("Location", f"{sec}/media/main_720p.mp4")
+                self.end_headers()
+            elif path == "/redirect-to-localhost-trap":
+                self.send_response(302)
+                self.send_header("Location", "http://127.0.0.1:9/secret.mp4")
+                self.end_headers()
+            elif path == "/oversized.m3u8":
+                payload = ("#EXTM3U\n" + ("#EXTINF:6.0,\n/streams/seg_001.ts\n" * 200_000)).encode("utf-8")
+                self._send_bytes(payload, "application/vnd.apple.mpegurl", send_body=send_body)
+            elif path == "/oversized-thumb.png":
+                payload = b"\x89PNG\r\n\x1a\n" + (b"\x00" * (5 * 1024 * 1024 + 1024))
+                self._send_bytes(payload, "image/png", send_body=send_body)
+            elif path == "/svg-thumb-page":
+                self._send_html(
+                    """<!doctype html><html><head>
+                    <meta property="og:image" content="/thumbs/fake.svg">
+                    </head><body>
+                    <video width="1280" height="720" src="/media/main_720p.mp4"></video>
+                    </body></html>"""
+                )
+            elif path == "/thumbs/fake.svg":
+                svg = b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'
+                self._send_bytes(svg, "image/png", send_body=send_body)
+            elif path == "/ad-blocked-page":
+                self._send_html(
+                    """<!doctype html><html><body>
+                    <script src="/ads/ad-script.js"></script>
+                    <video src="/ads/preroll.mp4"></video>
+                    <video width="1280" height="720" src="/media/main_720p.mp4"></video>
+                    </body></html>"""
+                )
+            elif path == "/ads/ad-script.js":
+                self._send_bytes(b"console.log('ad');", "application/javascript", send_body=send_body)
+            elif path == "/extensionless-cd-page":
+                self._send_html(
+                    """<!doctype html><html><body>
+                    <video id="v" width="1280" height="720"></video>
+                    <script>fetch('/cdn/blob123');</script>
+                    </body></html>"""
+                )
+            elif path == "/cdn/blob123":
+                self._send_bytes(
+                    _PRIMARY_MP4_BYTES,
+                    "application/octet-stream",
+                    send_body=send_body,
+                    extra_headers={"Content-Disposition": 'attachment; filename="feature_1080p.mp4"'},
+                )
             elif path in ("/media/main_720p.mp4", "/media/og_video_1080p.mp4", "/media/iframe_video.mp4"):
                 self._send_bytes(_PRIMARY_MP4_BYTES, "video/mp4", send_body=send_body)
             elif path == "/media/small_clip.mp4":
@@ -317,7 +469,8 @@ def sample_png_bytes() -> bytes:
 def fixture_server() -> Iterator[FixtureServer]:
     """Start dual local HTTP servers for same-origin and cross-origin tests."""
     holder: dict[str, str] = {"sec": ""}
-    handler_cls = _make_handler(lambda: holder["sec"])
+    tracker: dict = {"lock": threading.Lock(), "counts": {}, "headers": {}}
+    handler_cls = _make_handler(lambda: holder["sec"], tracker)
     srv1 = ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
     srv2 = ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
     holder["sec"] = f"http://127.0.0.1:{srv2.server_port}"
@@ -328,7 +481,7 @@ def fixture_server() -> Iterator[FixtureServer]:
     t2.start()
 
     try:
-        yield FixtureServer(srv1.server_port, srv2.server_port)
+        yield FixtureServer(srv1.server_port, srv2.server_port, tracker)
     finally:
         srv1.shutdown()
         srv2.shutdown()

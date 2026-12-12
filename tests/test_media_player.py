@@ -292,7 +292,7 @@ def test_hls_discontinuity_and_long_seek_via_proxy(qapp, tmp_path: Path):
     srv = ThreadingHTTPServer(("127.0.0.1", 0), RefererHlsHandler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
 
-    player_widget = MediaPlayerWidget()
+    player_widget = MediaPlayerWidget(allow_private_networks=True)
     player_widget.show()
     try:
         src = MediaSource(
@@ -363,7 +363,7 @@ def test_hls_discontinuity_and_long_seek_via_proxy(qapp, tmp_path: Path):
 
 
 def test_local_media_proxy_headers_range_and_hls_rewriting(fixture_server):
-    proxy = LocalMediaProxy(timeout_seconds=10.0)
+    proxy = LocalMediaProxy(timeout_seconds=10.0, allow_private_networks=True)
     try:
         referer = f"{fixture_server.base_url}/referer-protected"
         proxied_mp4 = proxy.register(

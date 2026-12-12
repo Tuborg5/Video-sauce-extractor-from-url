@@ -22,10 +22,12 @@ class MediaFormat(str, Enum):
     DIRECT_MP4 = "Direct MP4"
     DIRECT_WEBM = "Direct WebM"
     DIRECT_MOV = "Direct MOV"
+    DIRECT_MKV = "Direct MKV"
     DIRECT_VIDEO = "Direct Video"
     HLS = "HLS Stream (.m3u8)"
     DASH = "DASH Stream (.mpd)"
     TS_SEGMENT = "MPEG-TS Segment (.ts)"
+    FMP4_SEGMENT = "fMP4 Segment (.m4s)"
 
 
 @dataclass

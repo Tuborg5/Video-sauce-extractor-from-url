@@ -17,6 +17,7 @@ async def test_validator_detects_bare_access_and_referer_requirement(fixture_ser
             user_agent="TestAgent/1.0",
             cookies=[],
             client=client,
+            allow_private_networks=True,
         )
         assert bare.reachable is True
         assert bare.required_headers_label == "None"
@@ -30,6 +31,7 @@ async def test_validator_detects_bare_access_and_referer_requirement(fixture_ser
             user_agent="TestAgent/1.0",
             cookies=[],
             client=client,
+            allow_private_networks=True,
         )
         assert ref_out.reachable is True
         assert f"Requires Referer: {base}/referer-protected" == ref_out.required_headers_label

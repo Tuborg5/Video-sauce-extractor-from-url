@@ -6,15 +6,43 @@ from urllib.parse import urljoin
 
 from .filters import is_blob_url
 from .models import DomMediaCandidate
+from .security import is_http_url
 
-_DOM_INSPECT_SCRIPT = """
+_QUERY_ALL_DEEP_JS = """
+const queryAllDeep = (selector) => {
+  const results = [];
+  const seen = new Set();
+  const visit = (root) => {
+    if (!root || typeof root.querySelectorAll !== 'function') return;
+    for (const el of root.querySelectorAll(selector)) {
+      if (!seen.has(el)) {
+        seen.add(el);
+        results.push(el);
+      }
+    }
+    for (const el of root.querySelectorAll('*')) {
+      if (el.shadowRoot) {
+        visit(el.shadowRoot);
+      }
+    }
+  };
+  visit(document);
+  return results;
+};
+"""
+
+_DOM_INSPECT_SCRIPT = (
+    """
 (isMainFrame) => {
+"""
+    + _QUERY_ALL_DEEP_JS
+    + """
   const videos = [];
   const iframes = [];
   const metas = [];
   const jsonld = [];
 
-  for (const v of document.querySelectorAll('video')) {
+  for (const v of queryAllDeep('video')) {
     const style = window.getComputedStyle(v);
     const hidden = style.display === 'none' || style.visibility === 'hidden';
     const isLoopBg = Boolean(v.autoplay && v.muted && v.loop);
@@ -59,8 +87,8 @@ _DOM_INSPECT_SCRIPT = """
     }
   }
 
-  // Standalone <source> elements outside <video> (rare, but possible)
-  for (const s of document.querySelectorAll('source')) {
+  // Standalone <source> elements outside <video> (or inside Shadow DOM)
+  for (const s of queryAllDeep('source')) {
     if (s.closest('video')) continue;
     for (const sRaw of [s.getAttribute('src'), s.getAttribute('data-src')]) {
       if (sRaw && sRaw.trim()) {
@@ -77,7 +105,7 @@ _DOM_INSPECT_SCRIPT = """
     }
   }
 
-  for (const f of document.querySelectorAll('iframe')) {
+  for (const f of queryAllDeep('iframe')) {
     for (const fRaw of [f.getAttribute('src'), f.getAttribute('data-src')]) {
       if (fRaw && fRaw.trim()) {
         iframes.push(fRaw.trim());
@@ -138,6 +166,7 @@ _DOM_INSPECT_SCRIPT = """
   };
 }
 """
+)
 
 _PLAY_SELECTORS: tuple[str, ...] = (
     # Known player overlays & big play buttons
@@ -153,13 +182,97 @@ _PLAY_SELECTORS: tuple[str, ...] = (
     'button[aria-label*="play" i]',
     '[role="button"][aria-label*="play" i]',
     'button[title*="play" i]',
-    'button[class*="play" i]',
+    "button.play",
+    'button[class*="play-" i]',
+    'button[class*="-play" i]',
+    'button[class*="player-play" i]',
     '[class*="play-button" i]',
     '[class*="play-btn" i]',
     '[data-testid*="play" i]',
     # Video elements / overlays directly
     "video",
 )
+
+_PREP_AND_PROGRAMMATIC_PLAY_SCRIPT = (
+    """
+async () => {
+"""
+    + _QUERY_ALL_DEEP_JS
+    + """
+  let played = false;
+  for (const el of queryAllDeep('video, iframe')) {
+    try {
+      el.scrollIntoView({ block: 'center', behavior: 'instant' });
+    } catch (_) {}
+  }
+  for (const v of queryAllDeep('video')) {
+    try {
+      const rect = v.getBoundingClientRect();
+      const style = window.getComputedStyle(v);
+      if (style.display === 'none' || style.visibility === 'hidden') continue;
+      if (rect.width < 10 || rect.height < 10) continue;
+      if (v.paused) {
+        let playEventFired = false;
+        const onPlay = () => { playEventFired = true; };
+        v.addEventListener('play', onPlay, { once: true });
+        v.muted = true;
+        const res = v.play();
+        if (res && typeof res.then === 'function') {
+          const ok = await Promise.race([
+            res.then(() => true).catch(() => false),
+            new Promise((resolve) => setTimeout(() => resolve(false), 150)),
+          ]);
+          if (ok || playEventFired || !v.paused) played = true;
+        } else if (playEventFired || !v.paused) {
+          played = true;
+        }
+        v.removeEventListener('play', onPlay);
+      } else {
+        played = true;
+      }
+    } catch (_) {}
+  }
+  return played;
+}
+"""
+)
+
+_CHECK_CLICK_SAFETY_SCRIPT = """
+(el) => {
+  const isUnsafeLink = (node) => {
+    if (!node) return false;
+    if (node.hasAttribute && node.hasAttribute('download')) return true;
+    const dlAncestor = node.closest ? node.closest('[download]') : null;
+    if (dlAncestor) return true;
+    const anchor = node.tagName && node.tagName.toLowerCase() === 'a'
+      ? node
+      : (node.closest ? node.closest('a[href]') : null);
+    if (!anchor) return false;
+    if ((anchor.getAttribute('target') || '').toLowerCase() === '_blank') return true;
+    const href = (anchor.getAttribute('href') || '').trim();
+    if (!href || href === '#' || href.toLowerCase().startsWith('javascript:')) {
+      return false;
+    }
+    return true;
+  };
+
+  if (isUnsafeLink(el)) return false;
+
+  try {
+    el.scrollIntoView({ block: 'center', behavior: 'instant' });
+  } catch (_) {}
+
+  const rect = el.getBoundingClientRect();
+  if (!rect || rect.width <= 0 || rect.height <= 0) return false;
+
+  const cx = rect.left + rect.width / 2;
+  const cy = rect.top + rect.height / 2;
+  const hit = document.elementFromPoint(cx, cy);
+  if (hit && isUnsafeLink(hit)) return false;
+
+  return true;
+}
+"""
 
 
 def _resolve_preserving_signed(raw_url: str, base_url: str) -> str:
@@ -201,12 +314,13 @@ async def inspect_frame_dom(
             if resolved not in blob_urls:
                 blob_urls.append(resolved)
             continue
-        if resolved.startswith(("data:", "javascript:")):
+        if not is_http_url(resolved):
             continue
 
         poster = item.get("poster")
         if poster:
-            poster = _resolve_preserving_signed(str(poster), base_url)
+            resolved_poster = _resolve_preserving_signed(str(poster), base_url)
+            poster = resolved_poster if is_http_url(resolved_poster) else None
 
         candidates.append(
             DomMediaCandidate(
@@ -223,19 +337,23 @@ async def inspect_frame_dom(
 
     for raw_iframe in data.get("iframes", []):
         resolved_iframe = _resolve_preserving_signed(str(raw_iframe), base_url)
-        if resolved_iframe not in iframe_urls:
+        if is_http_url(resolved_iframe) and resolved_iframe not in iframe_urls:
             iframe_urls.append(resolved_iframe)
 
     return candidates, blob_urls, iframe_urls
 
 
-_THUMBNAIL_INSPECT_SCRIPT = """
+_THUMBNAIL_INSPECT_SCRIPT = (
+    """
 (isMainFrame) => {
+"""
+    + _QUERY_ALL_DEEP_JS
+    + """
   const posters = [];
   const jsonldThumbs = [];
   const metaThumbs = [];
 
-  for (const v of document.querySelectorAll('video')) {
+  for (const v of queryAllDeep('video')) {
     const poster = (v.getAttribute('poster') || '').trim();
     if (poster) {
       const isLoopBg = Boolean(v.autoplay && v.muted && v.loop);
@@ -302,6 +420,7 @@ _THUMBNAIL_INSPECT_SCRIPT = """
   };
 }
 """
+)
 
 
 async def inspect_frame_thumbnails(
@@ -319,17 +438,23 @@ async def inspect_frame_thumbnails(
     results: list[str] = []
     for raw in data.get("urls", []):
         resolved = _resolve_preserving_signed(str(raw), base_url)
-        if resolved.startswith(("http://", "https://")) and resolved not in results:
+        if is_http_url(resolved) and resolved not in results:
             results.append(resolved)
     return results
 
 
 async def trigger_playback_in_frame(frame) -> bool:
     """
-    Locate visible play buttons, overlays, or <video> containers and click them.
+    Scroll lazy players into view, attempt muted programmatic play(), and safely click play controls.
 
-    Returns True if at least one element click succeeded.
+    Returns True if programmatic playback started or at least one safe click succeeded.
     """
+    programmatic_played = False
+    try:
+        programmatic_played = bool(await frame.evaluate(_PREP_AND_PROGRAMMATIC_PLAY_SCRIPT))
+    except Exception:
+        programmatic_played = False
+
     clicks = 0
     for selector in _PLAY_SELECTORS:
         if clicks >= 2:
@@ -347,15 +472,12 @@ async def trigger_playback_in_frame(frame) -> bool:
             try:
                 if not await el.is_visible():
                     continue
-                tag_name = await el.evaluate("e => e.tagName.toLowerCase()")
-                # Avoid clicking external navigation links
-                if tag_name == "a":
-                    href = await el.get_attribute("href")
-                    if href and href.startswith(("http://", "https://")):
-                        continue
+                is_safe = await el.evaluate(_CHECK_CLICK_SAFETY_SCRIPT)
+                if not is_safe:
+                    continue
                 await el.click(timeout=2000)
                 clicks += 1
             except Exception:
                 continue
 
-    return clicks > 0
+    return programmatic_played or clicks > 0

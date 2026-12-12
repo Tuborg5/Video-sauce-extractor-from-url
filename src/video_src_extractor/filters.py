@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import re
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from .models import MediaFormat, MediaSource
+from .security import is_http_url
 
 MIN_PRIMARY_VIDEO_BYTES = 500 * 1024  # 500 KB
 
@@ -35,6 +36,35 @@ AD_DOMAIN_PATTERNS: tuple[str, ...] = (
     "openx.net",
     "casalemedia.com",
     "flashtalking.com",
+    "popads.net",
+    "popcash.net",
+    "propellerads.com",
+    "exoclick.com",
+    "juicyads.com",
+    "trafficjunky.net",
+    "adsterra.com",
+    "hilltopads.net",
+    "mgid.com",
+    "revcontent.com",
+    "clickadu.com",
+    "admaven.com",
+    "monetag.com",
+)
+
+TRACKER_DOMAIN_PATTERNS: tuple[str, ...] = (
+    "google-analytics.com",
+    "googletagmanager.com",
+    "hotjar.com",
+    "scorecardresearch.com",
+    "quantserve.com",
+    "clarity.ms",
+    "newrelic.com",
+    "nr-data.net",
+    "sentry.io",
+    "segment.io",
+    "mixpanel.com",
+    "amplitude.com",
+    "connect.facebook.net",
 )
 
 AD_PATH_KEYWORDS: tuple[re.Pattern[str], ...] = (
@@ -60,9 +90,12 @@ _EXT_TO_FORMAT: dict[str, MediaFormat] = {
     ".m4v": MediaFormat.DIRECT_MP4,
     ".webm": MediaFormat.DIRECT_WEBM,
     ".mov": MediaFormat.DIRECT_MOV,
+    ".mkv": MediaFormat.DIRECT_MKV,
     ".m3u8": MediaFormat.HLS,
     ".mpd": MediaFormat.DASH,
     ".ts": MediaFormat.TS_SEGMENT,
+    ".m4s": MediaFormat.FMP4_SEGMENT,
+    ".cmfv": MediaFormat.FMP4_SEGMENT,
 }
 
 _CONTENT_TYPE_TO_FORMAT: dict[str, MediaFormat] = {
@@ -74,8 +107,20 @@ _CONTENT_TYPE_TO_FORMAT: dict[str, MediaFormat] = {
     "video/mp4": MediaFormat.DIRECT_MP4,
     "video/webm": MediaFormat.DIRECT_WEBM,
     "video/quicktime": MediaFormat.DIRECT_MOV,
+    "video/x-matroska": MediaFormat.DIRECT_MKV,
     "video/mp2t": MediaFormat.TS_SEGMENT,
 }
+
+_CONTENT_DISP_FILENAME_RE = re.compile(
+    r"""filename\*?=(?:UTF-8''|")?([^";\r\n]+)"?""",
+    re.IGNORECASE,
+)
+
+_GENERIC_CONTENT_TYPES: frozenset[str] = frozenset(
+    {"application/octet-stream", "binary/octet-stream", "text/plain", ""}
+)
+
+_BLOCKED_RESOURCE_TYPES: frozenset[str] = frozenset({"font", "beacon", "csp_report"})
 
 _RESOLUTION_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(?<!\d)(\d{3,4}x\d{3,4})(?!\d)", re.IGNORECASE),
@@ -126,9 +171,45 @@ def is_blob_url(url: str) -> bool:
     return url.strip().lower().startswith("blob:")
 
 
-def classify_media_format(url: str, content_type: str | None = None) -> MediaFormat | None:
-    """Classify a media URL and/or Content-Type header into a MediaFormat."""
-    if not url or is_blob_url(url) or url.strip().lower().startswith("data:"):
+def should_block_request_url(
+    url: str,
+    resource_type: str = "",
+    *,
+    capture_thumbnail: bool = False,
+) -> bool:
+    """Return True if a network request should be aborted for ad/tracker/junk blocking."""
+    if is_ad_url(url):
+        return True
+    rtype = (resource_type or "").lower()
+    if rtype != "document":
+        host = urlparse(url).hostname or ""
+        if _domain_matches(host, TRACKER_DOMAIN_PATTERNS):
+            return True
+    if rtype in _BLOCKED_RESOURCE_TYPES:
+        return True
+    if not capture_thumbnail and rtype == "image":
+        return True
+    return False
+
+
+def _extract_content_disposition_filename(header_value: str | None) -> str:
+    if not header_value:
+        return ""
+    match = _CONTENT_DISP_FILENAME_RE.search(header_value)
+    if not match:
+        return ""
+    return unquote(match.group(1)).strip().lower()
+
+
+def classify_media_format(
+    url: str,
+    content_type: str | None = None,
+    *,
+    content_disposition: str | None = None,
+    resource_type: str | None = None,
+) -> MediaFormat | None:
+    """Classify an http(s) media URL and/or HTTP metadata into a MediaFormat."""
+    if not is_http_url(url):
         return None
 
     parsed = urlparse(url)
@@ -139,6 +220,13 @@ def classify_media_format(url: str, content_type: str | None = None) -> MediaFor
         if path_lower.endswith(ext):
             return fmt
 
+    # Check Content-Disposition filename extension if available
+    disp_name = _extract_content_disposition_filename(content_disposition)
+    if disp_name:
+        for ext, fmt in _EXT_TO_FORMAT.items():
+            if disp_name.endswith(ext):
+                return fmt
+
     # Normalize content-type (strip parameters like ; charset=utf-8)
     ct_base = ""
     if content_type:
@@ -148,13 +236,22 @@ def classify_media_format(url: str, content_type: str | None = None) -> MediaFor
 
     # Query/path hints combined with manifest or generic types
     full_lower = f"{path_lower}?{parsed.query.lower()}"
-    if ct_base in ("application/octet-stream", "text/plain", ""):
+    if ct_base in _GENERIC_CONTENT_TYPES:
         if ".m3u8" in full_lower:
             return MediaFormat.HLS
         if ".mpd" in full_lower:
             return MediaFormat.DASH
+        if ".mp4" in full_lower:
+            return MediaFormat.DIRECT_MP4
+        if ".webm" in full_lower:
+            return MediaFormat.DIRECT_WEBM
+        if ".mov" in full_lower:
+            return MediaFormat.DIRECT_MOV
 
     if ct_base.startswith("video/"):
+        return MediaFormat.DIRECT_VIDEO
+
+    if (resource_type or "").lower() == "media" and ct_base in _GENERIC_CONTENT_TYPES:
         return MediaFormat.DIRECT_VIDEO
 
     return None
@@ -162,7 +259,12 @@ def classify_media_format(url: str, content_type: str | None = None) -> MediaFor
 
 def is_stream_format(fmt: MediaFormat) -> bool:
     """Return True if the format represents an adaptive or segmented stream."""
-    return fmt in (MediaFormat.HLS, MediaFormat.DASH, MediaFormat.TS_SEGMENT)
+    return fmt in (
+        MediaFormat.HLS,
+        MediaFormat.DASH,
+        MediaFormat.TS_SEGMENT,
+        MediaFormat.FMP4_SEGMENT,
+    )
 
 
 def is_manifest_format(fmt: MediaFormat) -> bool:
@@ -317,13 +419,14 @@ def deduplicate_and_filter_sources(
                 "No video >=500 KB found; returning smaller/background video candidate(s) as fallback."
             )
 
-    # Suppress raw .ts segments when any manifest (.m3u8 or .mpd) is present
+    # Suppress raw .ts / .m4s segments when any manifest (.m3u8 or .mpd) is present
     has_manifest = any(is_manifest_format(s.media_format) for s in chosen)
     if has_manifest:
-        ts_count = sum(1 for s in chosen if s.media_format == MediaFormat.TS_SEGMENT)
-        if ts_count:
-            chosen = [s for s in chosen if s.media_format != MediaFormat.TS_SEGMENT]
-            notes.append(f"Suppressed {ts_count} raw .ts segment URL(s) because manifest was captured.")
+        segment_formats = (MediaFormat.TS_SEGMENT, MediaFormat.FMP4_SEGMENT)
+        seg_count = sum(1 for s in chosen if s.media_format in segment_formats)
+        if seg_count:
+            chosen = [s for s in chosen if s.media_format not in segment_formats]
+            notes.append(f"Suppressed {seg_count} raw .ts/.m4s segment URL(s) because manifest was captured.")
 
     # If master manifests are present, suppress redundant sub-variant playlists listed by them
     has_master_or_non_variant_manifest = any(

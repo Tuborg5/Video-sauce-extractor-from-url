@@ -4,33 +4,61 @@ from __future__ import annotations
 
 import json
 import shlex
+import sys
 from dataclasses import asdict
 
 from .models import ExtractionResult, ExtractionStatus, MediaFormat, MediaSource
 
 
-def _build_download_commands(src: MediaSource) -> tuple[str, str]:
+def _strip_control_chars(value: str) -> str:
+    """Remove ASCII control characters (including CR/LF/NUL) from a string."""
+    return "".join(c for c in value if ord(c) >= 0x20 and ord(c) != 0x7F)
+
+
+def _sanitize_header_value(value: str) -> str:
+    """Strip CR/LF and other control characters to prevent HTTP header injection."""
+    return _strip_control_chars(value).strip()
+
+
+def _quote_shell_arg(value: str, *, platform: str | None = None) -> str:
+    """Quote a shell argument safely for POSIX shells or Windows cmd.exe."""
+    cleaned = _strip_control_chars(value)
+    target_platform = platform if platform is not None else sys.platform
+    if target_platform == "win32":
+        escaped = cleaned.replace("%", "%%").replace('"', '\\"')
+        return f'"{escaped}"'
+    return shlex.quote(cleaned)
+
+
+def _build_download_commands(
+    src: MediaSource,
+    *,
+    platform: str | None = None,
+) -> tuple[str, str]:
     """Generate yt-dlp and ffmpeg commands including required headers if any."""
-    quoted_url = shlex.quote(src.url)
+    clean_url = _strip_control_chars(src.url).strip()
+    quoted_url = _quote_shell_arg(clean_url, platform=platform)
     yt_parts = ["yt-dlp"]
     ff_header_lines: list[str] = []
 
     if "Referer" in src.required_headers_dict:
-        ref = src.required_headers_dict["Referer"]
-        yt_parts.extend(["--referer", shlex.quote(ref)])
-        ff_header_lines.append(f"Referer: {ref}")
+        ref = _sanitize_header_value(src.required_headers_dict["Referer"])
+        if ref:
+            yt_parts.extend(["--referer", _quote_shell_arg(ref, platform=platform)])
+            ff_header_lines.append(f"Referer: {ref}")
     if "User-Agent" in src.required_headers_dict:
-        ua = src.required_headers_dict["User-Agent"]
-        yt_parts.extend(["--user-agent", shlex.quote(ua)])
-        ff_header_lines.append(f"User-Agent: {ua}")
+        ua = _sanitize_header_value(src.required_headers_dict["User-Agent"])
+        if ua:
+            yt_parts.extend(["--user-agent", _quote_shell_arg(ua, platform=platform)])
+            ff_header_lines.append(f"User-Agent: {ua}")
 
-    yt_parts.append(quoted_url)
+    yt_parts.extend(["--", quoted_url])
     yt_cmd = " ".join(yt_parts)
 
     ff_parts = ["ffmpeg"]
     if ff_header_lines:
         raw_headers = "\\r\\n".join(ff_header_lines) + "\\r\\n"
-        ff_parts.extend(["-headers", shlex.quote(raw_headers)])
+        ff_parts.extend(["-headers", _quote_shell_arg(raw_headers, platform=platform)])
     ff_parts.extend(["-i", quoted_url, "-c", "copy", "output.mp4"])
     ff_cmd = " ".join(ff_parts)
 
