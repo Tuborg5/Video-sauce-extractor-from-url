@@ -13,17 +13,13 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QApplication
 
-from video_src_extractor.gui import MainWindow, SourceCard
+from video_src_extractor.gui import DARK_GREEN_STYLESHEET, MainWindow, SourceCard
 from video_src_extractor.models import (
     DrmSignal,
     ExtractionResult,
     ExtractionStatus,
     MediaFormat,
     MediaSource,
-)
-
-_SCRATCH_DIR = Path(
-    "/home/tobias/.gemini/antigravity-cli/brain/35f9b562-eb84-4cdb-91cf-a90f22b6e3bb/scratch"
 )
 
 
@@ -72,15 +68,26 @@ def test_gui_defaults_and_config_mapping(qapp):
     win.close()
 
 
-def test_gui_apply_results_all_statuses_and_json_toggle(qapp, sample_png_bytes):
+def test_gui_dark_green_theme(qapp):
+    win = MainWindow()
+    sheet = win.styleSheet()
+    assert sheet == DARK_GREEN_STYLESHEET
+    for expected_green in ("#07120E", "#0D1D17", "#15803D", "#22C55E", "#ECFDF5"):
+        assert expected_green in sheet
+    for removed_hex in ("#0B1120", "#111827", "#0F172A", "#1E293B", "#6366F1", "#4F46E5", "#4338CA", "#1E1B4B"):
+        assert removed_hex not in sheet
+    win.close()
 
+
+def test_gui_apply_results_all_statuses_and_json_toggle(qapp, sample_png_bytes, tmp_path):
     win = MainWindow()
     win.show()
     qapp.processEvents()
 
-    # Save idle screenshot for visual inspection
-    _SCRATCH_DIR.mkdir(parents=True, exist_ok=True)
-    win.grab().save(str(_SCRATCH_DIR / "gui_idle.png"))
+    # Save idle screenshot in temp dir
+    idle_png = tmp_path / "gui_idle.png"
+    assert win.grab().save(str(idle_png)) is True
+    assert idle_png.exists()
 
     # 1. Partial (Stream Only) with real thumbnail bytes
     partial = ExtractionResult(
@@ -115,15 +122,31 @@ def test_gui_apply_results_all_statuses_and_json_toggle(qapp, sample_png_bytes):
     assert win.title_label.text() == "Example Adaptive Stream"
     assert win.thumbnail_preview.has_image is True
     assert _count_source_cards(win) == 2
+    assert win.preview_play_btn.isEnabled() is True
+    assert win.media_player.source_combo.count() == 2
+    assert win.media_player.source_combo.isEnabled() is True
 
-    # Save populated screenshot for visual inspection
-    win.grab().save(str(_SCRATCH_DIR / "gui_populated.png"))
+    # Save populated screenshot in temp dir
+    populated_png = tmp_path / "gui_populated.png"
+    assert win.grab().save(str(populated_png)) is True
+    assert populated_png.exists()
 
     # Test Copy URL button on first SourceCard
     first_card = win.sources_list_layout.itemAt(0).widget()
     assert isinstance(first_card, SourceCard)
     first_card.copy_btn.click()
     assert QApplication.clipboard().text() == "https://cdn.example.com/streams/master.m3u8?token=sig_999"
+
+    # Test Play button on second SourceCard switches to Media Player tab and loads source
+    second_card = win.sources_list_layout.itemAt(1).widget()
+    assert isinstance(second_card, SourceCard)
+    second_card.play_btn.click()
+    qapp.processEvents()
+    assert win.stack.currentIndex() == 1
+    assert win.player_tab_btn.isChecked() is True
+    assert win.media_player.source_combo.currentIndex() == 1
+    assert "backup.mp4" in win.media_player.info_label.text() or "Direct MP4" in win.media_player.info_label.text()
+    win.media_player.stop()
 
     # Toggle JSON Output checkbox and inspect Full Report text
     assert "### Extraction Summary" in win.report_view.toPlainText()
@@ -142,6 +165,7 @@ def test_gui_apply_results_all_statuses_and_json_toggle(qapp, sample_png_bytes):
     win.apply_result(drm_res)
     assert win.status_pill.text() == "Failed (DRM/Protected)"
     assert _count_source_cards(win) == 0
+    assert win.preview_play_btn.isEnabled() is False
 
     # 3. Clear / Reset
     win.reset_view()
@@ -149,6 +173,10 @@ def test_gui_apply_results_all_statuses_and_json_toggle(qapp, sample_png_bytes):
     assert win.url_input.text() == ""
     assert win.thumbnail_preview.has_image is False
     assert win.copy_report_btn.isEnabled() is False
+    assert win.preview_play_btn.isEnabled() is False
+    assert win.stack.currentIndex() == 0
+    assert win.media_player.state_badge.text() == "Idle"
+    assert win.media_player.source_combo.isEnabled() is False
     win.close()
 
 
