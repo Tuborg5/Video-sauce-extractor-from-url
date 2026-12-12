@@ -5,7 +5,9 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import threading
 import time
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import httpx
@@ -13,10 +15,13 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QKeyEvent
 from PyQt6.QtMultimedia import QMediaPlayer
 from PyQt6.QtWidgets import QApplication
 
 from video_src_extractor.media_player import LocalMediaProxy, MediaPlayerWidget, format_time_ms
+from video_src_extractor.models import MediaFormat, MediaSource
 
 
 @pytest.fixture(scope="session")
@@ -92,24 +97,57 @@ def test_media_player_controls_with_generated_mp4(qapp, tmp_path: Path):
         assert duration >= 24_000
         assert player_widget.seek_slider.maximum() == duration
         assert player_widget.duration_label.text() == format_time_ms(duration)
+        assert player_widget.play_pause_btn.text() == "Pause"
 
-        # Pause and Play
-        player_widget.pause_btn.click()
+        # Single Play / Pause toggle button
+        player_widget.play_pause_btn.click()
         assert _wait_until(
             qapp,
             lambda: player_widget.player.playbackState() == QMediaPlayer.PlaybackState.PausedState,
         )
         assert player_widget.state_badge.text() == "Paused"
+        assert player_widget.play_pause_btn.text() == "Play"
 
-        player_widget.play_btn.click()
+        player_widget.play_pause_btn.click()
         assert _wait_until(
             qapp,
             lambda: player_widget.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState,
         )
         assert player_widget.state_badge.text() == "Playing"
+        assert player_widget.play_pause_btn.text() == "Pause"
+
+        # Fullscreen toggle via button and Esc key
+        assert player_widget.is_fullscreen() is False
+        assert player_widget.fullscreen_btn.text() == "Fullscreen"
+        player_widget.fullscreen_btn.click()
+        qapp.processEvents()
+        assert player_widget.is_fullscreen() is True
+        assert player_widget.fullscreen_btn.isChecked() is True
+        assert player_widget.fullscreen_btn.text() == "Exit Fullscreen"
+        assert player_widget.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+
+        # Exit via Esc key
+        fs_win = player_widget._fullscreen_window
+        assert fs_win is not None
+        esc_event = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier)
+        fs_win.keyPressEvent(esc_event)
+        qapp.processEvents()
+        assert player_widget.is_fullscreen() is False
+        assert player_widget.fullscreen_btn.isChecked() is False
+        assert player_widget.fullscreen_btn.text() == "Fullscreen"
+        assert player_widget.player_surface.parent() is player_widget
+
+        # Toggle fullscreen on and back off via button
+        player_widget.fullscreen_btn.click()
+        qapp.processEvents()
+        assert player_widget.is_fullscreen() is True
+        player_widget.fullscreen_btn.click()
+        qapp.processEvents()
+        assert player_widget.is_fullscreen() is False
+        assert player_widget.player_surface.parent() is player_widget
 
         # Forward 10s
-        player_widget.pause_btn.click()
+        player_widget.play_pause_btn.click()
         _wait_until(
             qapp,
             lambda: player_widget.player.playbackState() == QMediaPlayer.PlaybackState.PausedState,
@@ -163,9 +201,165 @@ def test_media_player_controls_with_generated_mp4(qapp, tmp_path: Path):
         )
         assert player_widget.player.position() == 0
         assert player_widget.elapsed_label.text() == "00:00"
+        assert player_widget.play_pause_btn.text() == "Play"
     finally:
         player_widget.cleanup()
         player_widget.close()
+
+
+def test_hls_discontinuity_and_long_seek_via_proxy(qapp, tmp_path: Path):
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if ffmpeg_bin is None:
+        pytest.skip("ffmpeg not available")
+
+    # Build two 60s MPEG-TS HLS playlists (each starting at PTS 0) stitched with #EXT-X-DISCONTINUITY
+    for part in (1, 2):
+        subprocess.run(
+            [
+                ffmpeg_bin,
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=#15803D:size=160x90:rate=5:duration=60",
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc=r=22050:cl=mono",
+                "-t",
+                "60",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-g",
+                "20",
+                "-keyint_min",
+                "20",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "16k",
+                "-f",
+                "hls",
+                "-hls_time",
+                "4",
+                "-hls_playlist_type",
+                "vod",
+                "-hls_segment_filename",
+                str(tmp_path / f"p{part}_%03d.ts"),
+                str(tmp_path / f"p{part}.m3u8"),
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+    p1 = [l for l in (tmp_path / "p1.m3u8").read_text().splitlines() if l != "#EXT-X-ENDLIST"]
+    p2 = [
+        l
+        for l in (tmp_path / "p2.m3u8").read_text().splitlines()
+        if not l.startswith(("#EXTM3U", "#EXT-X-VERSION", "#EXT-X-TARGETDURATION", "#EXT-X-MEDIA-SEQUENCE", "#EXT-X-PLAYLIST-TYPE"))
+    ]
+    (tmp_path / "high.m3u8").write_text("\n".join(p1 + ["#EXT-X-DISCONTINUITY"] + p2) + "\n")
+    (tmp_path / "low.m3u8").write_text((tmp_path / "p1.m3u8").read_text())
+    (tmp_path / "master.m3u8").write_text(
+        "#EXTM3U\n"
+        "#EXT-X-VERSION:3\n"
+        "#EXT-X-STREAM-INF:BANDWIDTH=250000,RESOLUTION=160x90\n"
+        "low.m3u8\n"
+        "#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=1280x720\n"
+        "high.m3u8\n"
+    )
+
+    required_referer = "https://stream.example.test/watch"
+
+    class RefererHlsHandler(SimpleHTTPRequestHandler):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, directory=str(tmp_path), **kwargs)
+
+        def do_GET(self):  # noqa: N802
+            if self.headers.get("Referer") != required_referer:
+                self.send_response(403)
+                self.end_headers()
+                self.wfile.write(b"Forbidden")
+                return
+            super().do_GET()
+
+        def log_message(self, fmt, *args):  # noqa: A002
+            return
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), RefererHlsHandler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+    player_widget = MediaPlayerWidget()
+    player_widget.show()
+    try:
+        src = MediaSource(
+            url=f"http://127.0.0.1:{srv.server_port}/master.m3u8",
+            media_format=MediaFormat.HLS,
+            resolution="720p (1280x720)",
+            required_headers=f"Requires Referer: {required_referer}",
+            required_headers_dict={"Referer": required_referer},
+            is_stream=True,
+        )
+        player_widget.load_source(src, auto_play=True)
+        assert _wait_until(
+            qapp,
+            lambda: (
+                player_widget.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+                and player_widget.total_duration_ms() >= 115_000
+            ),
+            timeout_s=8.0,
+        )
+
+        # Jump 90s into the 120s stream, past the #EXT-X-DISCONTINUITY PTS reset
+        player_widget.seek_to(90_000)
+        assert _wait_until(
+            qapp,
+            lambda: (
+                not player_widget._hls_seek_in_progress
+                and player_widget.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+                and player_widget.current_position_ms() >= 88_000
+            ),
+            timeout_s=8.0,
+        )
+        pos_after_seek = player_widget.current_position_ms()
+        assert 88_000 <= pos_after_seek <= 93_000
+
+        # Ensure playback actively advances instead of freezing at the seek target
+        assert _wait_until(
+            qapp,
+            lambda: player_widget.current_position_ms() >= pos_after_seek + 800,
+            timeout_s=4.0,
+        )
+
+        # +10s and -10s relative seeks on HLS slice timeline
+        pos_before_fwd = player_widget.current_position_ms()
+        player_widget.fwd_10s_btn.click()
+        assert _wait_until(
+            qapp,
+            lambda: (
+                not player_widget._hls_seek_in_progress
+                and player_widget.current_position_ms() >= pos_before_fwd + 6_000
+            ),
+            timeout_s=8.0,
+        )
+        pos_before_back = player_widget.current_position_ms()
+        player_widget.back_10s_btn.click()
+        assert _wait_until(
+            qapp,
+            lambda: (
+                not player_widget._hls_seek_in_progress
+                and player_widget.current_position_ms() <= pos_before_back - 6_000
+            ),
+            timeout_s=8.0,
+        )
+    finally:
+        player_widget.cleanup()
+        player_widget.close()
+        srv.shutdown()
+        srv.server_close()
 
 
 def test_local_media_proxy_headers_range_and_hls_rewriting(fixture_server):
@@ -176,6 +370,7 @@ def test_local_media_proxy_headers_range_and_hls_rewriting(fixture_server):
             f"{fixture_server.base_url}/protected/video.mp4?token=sig_abc123&exp=9999999999",
             headers={"Referer": referer},
         )
+        assert proxied_mp4.endswith(".mp4")
         resp = httpx.get(proxied_mp4, headers={"Range": "bytes=0-1023"}, timeout=5.0)
         assert resp.status_code == 206
         assert len(resp.content) == 1024
@@ -185,23 +380,24 @@ def test_local_media_proxy_headers_range_and_hls_rewriting(fixture_server):
         missing = httpx.get(f"{proxy.base_url}/media/does-not-exist", timeout=5.0)
         assert missing.status_code == 404
 
-        # HLS playlist rewriting preserves proxy routing for variant playlists
+        # HLS playlist rewriting preserves proxy routing and .m3u8/.ts extensions
         proxied_hls = proxy.register(
             f"{fixture_server.base_url}/streams/master.m3u8",
             headers={"Referer": referer},
         )
+        assert proxied_hls.endswith(".m3u8")
         hls_resp = httpx.get(proxied_hls, timeout=5.0)
         assert hls_resp.status_code == 200
         assert "application/vnd.apple.mpegurl" in hls_resp.headers.get("Content-Type", "")
         lines = [line.strip() for line in hls_resp.text.splitlines() if line.strip() and not line.startswith("#")]
         assert len(lines) == 2
-        assert all(line.startswith(f"{proxy.base_url}/media/") for line in lines)
+        assert all(line.startswith(f"{proxy.base_url}/media/") and line.endswith(".m3u8") for line in lines)
 
         # Follow rewritten variant playlist URL
         variant_resp = httpx.get(lines[1], timeout=5.0)
         assert variant_resp.status_code == 200
         seg_lines = [line.strip() for line in variant_resp.text.splitlines() if line.strip() and not line.startswith("#")]
         assert len(seg_lines) == 1
-        assert seg_lines[0].startswith(f"{proxy.base_url}/media/")
+        assert seg_lines[0].startswith(f"{proxy.base_url}/media/") and seg_lines[0].endswith(".ts")
     finally:
         proxy.close()

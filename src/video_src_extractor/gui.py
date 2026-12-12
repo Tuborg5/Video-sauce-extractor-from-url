@@ -52,10 +52,13 @@ THUMBNAIL_WIDTH = 300
 THUMBNAIL_HEIGHT = 169
 
 DARK_GREEN_STYLESHEET = """
-QMainWindow, QWidget#centralRoot {
+QMainWindow, QWidget#centralRoot, QWidget#fullscreenHost {
     background-color: #07120E;
     color: #ECFDF5;
     font-family: "Inter", "Segoe UI", "Noto Sans", sans-serif;
+}
+QWidget#playerSurface {
+    background-color: transparent;
 }
 QFrame#card {
     background-color: #0D1D17;
@@ -218,7 +221,7 @@ QPushButton#secondaryBtn:hover {
     background-color: #1B3B2E;
     color: #ECFDF5;
 }
-QPushButton#smallBtn, QPushButton#playerBtn, QPushButton#playerToggleBtn {
+QPushButton#smallBtn, QPushButton#playerBtn, QPushButton#playerToggleBtn, QPushButton#playerFsBtn {
     background-color: #132A21;
     color: #D1E7DC;
     border: 1px solid #224738;
@@ -227,17 +230,17 @@ QPushButton#smallBtn, QPushButton#playerBtn, QPushButton#playerToggleBtn {
     font-size: 11px;
     font-weight: 600;
 }
-QPushButton#playerBtn, QPushButton#playerToggleBtn {
+QPushButton#playerBtn, QPushButton#playerToggleBtn, QPushButton#playerFsBtn {
     border-radius: 8px;
     padding: 7px 12px;
     font-size: 12px;
 }
-QPushButton#smallBtn:hover, QPushButton#playerBtn:hover, QPushButton#playerToggleBtn:hover {
+QPushButton#smallBtn:hover, QPushButton#playerBtn:hover, QPushButton#playerToggleBtn:hover, QPushButton#playerFsBtn:hover {
     background-color: #1B3B2E;
     border-color: #2E604C;
     color: #ECFDF5;
 }
-QPushButton#smallBtn:disabled, QPushButton#playerBtn:disabled, QPushButton#playerToggleBtn:disabled {
+QPushButton#smallBtn:disabled, QPushButton#playerBtn:disabled, QPushButton#playerToggleBtn:disabled, QPushButton#playerFsBtn:disabled {
     color: #527364;
     border-color: #162E24;
 }
@@ -245,6 +248,11 @@ QPushButton#playerToggleBtn:checked {
     background-color: #450A18;
     color: #FDA4AF;
     border: 1px solid #E11D48;
+}
+QPushButton#playerFsBtn:checked {
+    background-color: #163327;
+    color: #ECFDF5;
+    border: 1px solid #22C55E;
 }
 QPushButton#smallPrimaryBtn {
     background-color: #15803D;

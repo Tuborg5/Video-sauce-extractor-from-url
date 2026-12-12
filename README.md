@@ -54,7 +54,7 @@ The GUI includes:
 - A URL input field with **Extract** and **Clear** controls
 - Checkbox toggles for **Verify URLs & Headers**, **Show Browser Window**, **Extended Wait (5s)**, **Capture Thumbnail**, and **JSON Output**
 - A 16:9 **Preview** card displaying the video thumbnail (`<video poster>`, `og:image`, JSON-LD `thumbnailUrl`, or player screenshot fallback) with a quick **Play in Media Player** action
-- A **Detected Sources** list with one-click **Play** and **Copy URL**, `yt-dlp`/`ffmpeg` quick-copy actions, an integrated **Media Player** tab (**Play**, **Pause**, **Stop**, **-10s**, **+10s**, **Mute**, seek bar, volume slider, and local file playback), and a **Full Report** viewer with **Copy Report** / **Save Report** buttons.
+- A **Detected Sources** list with one-click **Play** and **Copy URL**, `yt-dlp`/`ffmpeg` quick-copy actions, an integrated **Media Player** tab (**Play / Pause** toggle, **Stop**, **-10s**, **+10s**, **Mute**, **Fullscreen**, seek bar, volume slider, and local file playback), and a **Full Report** viewer with **Copy Report** / **Save Report** buttons.
 
 ## Python API
 
