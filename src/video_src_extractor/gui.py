@@ -45,87 +45,147 @@ from PyQt6.QtWidgets import (
 
 from .extractor import ExtractionConfig, extract_media
 from .formatter import _build_download_commands, format_json_report, format_markdown_report
+from .media_player import MediaPlayerWidget
 from .models import ExtractionResult, ExtractionStatus, MediaSource
 
 THUMBNAIL_WIDTH = 300
 THUMBNAIL_HEIGHT = 169
 
-DARK_STYLESHEET = """
-QMainWindow, QWidget#centralRoot {
-    background-color: #0B1120;
-    color: #F1F5F9;
+DARK_GREEN_STYLESHEET = """
+QMainWindow, QWidget#centralRoot, QWidget#fullscreenHost {
+    background-color: #07120E;
+    color: #ECFDF5;
     font-family: "Inter", "Segoe UI", "Noto Sans", sans-serif;
 }
+QWidget#playerSurface {
+    background-color: transparent;
+}
 QFrame#card {
-    background-color: #111827;
-    border: 1px solid #1F2D45;
+    background-color: #0D1D17;
+    border: 1px solid #1B382C;
     border-radius: 14px;
 }
 QFrame#sourceCard {
-    background-color: #0F172A;
-    border: 1px solid #1E293B;
+    background-color: #0A1712;
+    border: 1px solid #173126;
     border-radius: 10px;
 }
 QFrame#troubleshootCard {
-    background-color: #131C31;
-    border: 1px solid #26354F;
+    background-color: #0F241C;
+    border: 1px solid #214637;
+    border-radius: 10px;
+}
+QFrame#videoFrame {
+    background-color: #040B08;
+    border: 1px solid #1B382C;
+    border-radius: 10px;
+}
+QWidget#videoPlaceholder {
+    background-color: #050E0A;
+    color: #6F9986;
+    border-radius: 8px;
+}
+QFrame#playerControlsBar {
+    background-color: #0A1712;
+    border: 1px solid #173126;
     border-radius: 10px;
 }
 QLabel#appTitle {
-    color: #F8FAFC;
+    color: #ECFDF5;
     font-size: 20px;
     font-weight: 700;
 }
 QLabel#appSubtitle {
-    color: #94A3B8;
+    color: #8DB5A2;
     font-size: 12px;
 }
 QLabel#eyebrow {
-    color: #64748B;
+    color: #6F9986;
     font-size: 11px;
     font-weight: 700;
     letter-spacing: 0.8px;
 }
 QLabel#previewTitle {
-    color: #F8FAFC;
+    color: #ECFDF5;
     font-size: 14px;
     font-weight: 600;
 }
 QLabel#previewSummary {
-    color: #94A3B8;
+    color: #8DB5A2;
     font-size: 12px;
 }
 QLabel#previewMeta {
-    color: #64748B;
+    color: #6F9986;
     font-size: 11px;
 }
 QLabel#emptyState {
-    color: #64748B;
+    color: #6F9986;
     font-size: 13px;
 }
+QLabel#timeLabel {
+    color: #8DB5A2;
+    font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
+    font-size: 11px;
+}
+QLabel#playerInfo {
+    color: #6F9986;
+    font-size: 11px;
+}
+QLabel#playerStateBadge {
+    background-color: #132A21;
+    color: #8DB5A2;
+    border: 1px solid #224738;
+    border-radius: 8px;
+    padding: 4px 10px;
+    font-size: 11px;
+    font-weight: 600;
+}
 QLineEdit#urlInput {
-    background-color: #0F172A;
-    color: #F8FAFC;
-    border: 1px solid #26354F;
+    background-color: #081410;
+    color: #ECFDF5;
+    border: 1px solid #1F3E31;
     border-radius: 10px;
     padding: 10px 14px;
     font-size: 13px;
-    selection-background-color: #4F46E5;
+    selection-background-color: #15803D;
 }
 QLineEdit#urlInput:focus {
-    border: 1px solid #6366F1;
+    border: 1px solid #22C55E;
 }
 QLineEdit#sourceUrlLine {
-    background-color: #0B1221;
-    color: #CBD5E1;
-    border: 1px solid #1E293B;
+    background-color: #081410;
+    color: #D1E7DC;
+    border: 1px solid #1F3E31;
     border-radius: 7px;
     padding: 6px 10px;
     font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
     font-size: 11px;
+    selection-background-color: #15803D;
 }
-QPushButton#primaryBtn {
-    background-color: #6366F1;
+QComboBox#playerSourceCombo {
+    background-color: #081410;
+    color: #ECFDF5;
+    border: 1px solid #1F3E31;
+    border-radius: 8px;
+    padding: 6px 10px;
+    font-size: 12px;
+}
+QComboBox#playerSourceCombo:focus {
+    border: 1px solid #22C55E;
+}
+QComboBox#playerSourceCombo:disabled {
+    color: #527364;
+    border-color: #162E24;
+}
+QComboBox#playerSourceCombo QAbstractItemView {
+    background-color: #081410;
+    color: #ECFDF5;
+    border: 1px solid #1F3E31;
+    selection-background-color: #15803D;
+    selection-color: #FFFFFF;
+}
+QPushButton#primaryBtn, QPushButton#playerPrimaryBtn {
+    background-color: #15803D;
     color: #FFFFFF;
     border: none;
     border-radius: 10px;
@@ -133,49 +193,85 @@ QPushButton#primaryBtn {
     font-size: 13px;
     font-weight: 600;
 }
-QPushButton#primaryBtn:hover {
-    background-color: #4F46E5;
+QPushButton#playerPrimaryBtn {
+    border-radius: 8px;
+    padding: 7px 14px;
+    font-size: 12px;
 }
-QPushButton#primaryBtn:pressed {
-    background-color: #4338CA;
+QPushButton#primaryBtn:hover, QPushButton#playerPrimaryBtn:hover {
+    background-color: #16A34A;
 }
-QPushButton#primaryBtn:disabled {
-    background-color: #334155;
-    color: #94A3B8;
+QPushButton#primaryBtn:pressed, QPushButton#playerPrimaryBtn:pressed {
+    background-color: #166534;
+}
+QPushButton#primaryBtn:disabled, QPushButton#playerPrimaryBtn:disabled {
+    background-color: #1B3127;
+    color: #6B8E7C;
 }
 QPushButton#secondaryBtn {
-    background-color: #1E293B;
-    color: #CBD5E1;
-    border: 1px solid #2B3B54;
+    background-color: #132A21;
+    color: #D1E7DC;
+    border: 1px solid #224738;
     border-radius: 10px;
     padding: 10px 16px;
     font-size: 13px;
     font-weight: 500;
 }
 QPushButton#secondaryBtn:hover {
-    background-color: #273549;
-    color: #F8FAFC;
+    background-color: #1B3B2E;
+    color: #ECFDF5;
 }
-QPushButton#smallBtn {
-    background-color: #1E293B;
-    color: #E2E8F0;
-    border: 1px solid #2B3B54;
+QPushButton#smallBtn, QPushButton#playerBtn, QPushButton#playerToggleBtn, QPushButton#playerFsBtn {
+    background-color: #132A21;
+    color: #D1E7DC;
+    border: 1px solid #224738;
     border-radius: 7px;
     padding: 5px 11px;
     font-size: 11px;
     font-weight: 600;
 }
-QPushButton#smallBtn:hover {
-    background-color: #2A3A52;
-    border-color: #475569;
+QPushButton#playerBtn, QPushButton#playerToggleBtn, QPushButton#playerFsBtn {
+    border-radius: 8px;
+    padding: 7px 12px;
+    font-size: 12px;
 }
-QPushButton#smallBtn:disabled {
-    color: #64748B;
-    border-color: #1E293B;
+QPushButton#smallBtn:hover, QPushButton#playerBtn:hover, QPushButton#playerToggleBtn:hover, QPushButton#playerFsBtn:hover {
+    background-color: #1B3B2E;
+    border-color: #2E604C;
+    color: #ECFDF5;
+}
+QPushButton#smallBtn:disabled, QPushButton#playerBtn:disabled, QPushButton#playerToggleBtn:disabled, QPushButton#playerFsBtn:disabled {
+    color: #527364;
+    border-color: #162E24;
+}
+QPushButton#playerToggleBtn:checked {
+    background-color: #450A18;
+    color: #FDA4AF;
+    border: 1px solid #E11D48;
+}
+QPushButton#playerFsBtn:checked {
+    background-color: #163327;
+    color: #ECFDF5;
+    border: 1px solid #22C55E;
+}
+QPushButton#smallPrimaryBtn {
+    background-color: #15803D;
+    color: #FFFFFF;
+    border: 1px solid #16A34A;
+    border-radius: 7px;
+    padding: 5px 11px;
+    font-size: 11px;
+    font-weight: 600;
+}
+QPushButton#smallPrimaryBtn:hover {
+    background-color: #16A34A;
+}
+QPushButton#smallPrimaryBtn:pressed {
+    background-color: #166534;
 }
 QPushButton#tabBtn {
     background-color: transparent;
-    color: #94A3B8;
+    color: #86A898;
     border: 1px solid transparent;
     border-radius: 8px;
     padding: 6px 14px;
@@ -183,21 +279,41 @@ QPushButton#tabBtn {
     font-weight: 600;
 }
 QPushButton#tabBtn:hover {
-    color: #E2E8F0;
-    background-color: #1A2438;
+    color: #ECFDF5;
+    background-color: #132A21;
 }
 QPushButton#tabBtn:checked {
-    background-color: #1E293B;
-    color: #F8FAFC;
-    border: 1px solid #334155;
+    background-color: #163327;
+    color: #ECFDF5;
+    border: 1px solid #285744;
+}
+QSlider#seekSlider::groove:horizontal, QSlider#volumeSlider::groove:horizontal {
+    background: #173126;
+    height: 6px;
+    border-radius: 3px;
+}
+QSlider#seekSlider::sub-page:horizontal, QSlider#volumeSlider::sub-page:horizontal {
+    background: #16A34A;
+    border-radius: 3px;
+}
+QSlider#seekSlider::handle:horizontal, QSlider#volumeSlider::handle:horizontal {
+    background: #22C55E;
+    border: 1px solid #15803D;
+    width: 14px;
+    height: 14px;
+    margin: -4px 0;
+    border-radius: 7px;
+}
+QSlider#seekSlider::handle:horizontal:hover, QSlider#volumeSlider::handle:horizontal:hover {
+    background: #4ADE80;
 }
 QProgressBar#scanProgress {
-    background-color: #1E293B;
+    background-color: #132A21;
     border: none;
     border-radius: 2px;
 }
 QProgressBar#scanProgress::chunk {
-    background-color: #6366F1;
+    background-color: #22C55E;
     border-radius: 2px;
 }
 QScrollArea#sourcesScroll {
@@ -208,22 +324,22 @@ QWidget#sourcesContainer {
     background-color: transparent;
 }
 QPlainTextEdit#reportView {
-    background-color: #0B1221;
-    color: #E2E8F0;
-    border: 1px solid #1E293B;
+    background-color: #081410;
+    color: #D1E7DC;
+    border: 1px solid #1F3E31;
     border-radius: 10px;
     padding: 12px;
     font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
     font-size: 12px;
-    selection-background-color: #4F46E5;
+    selection-background-color: #15803D;
 }
 QScrollBar:vertical {
-    background: #0B1120;
+    background: #07120E;
     width: 8px;
     border-radius: 4px;
 }
 QScrollBar::handle:vertical {
-    background: #2B3B54;
+    background: #224738;
     border-radius: 4px;
     min-height: 24px;
 }
@@ -232,13 +348,15 @@ QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
 }
 """
 
+DARK_STYLESHEET = DARK_GREEN_STYLESHEET
+
 _STATUS_PILL_STYLES: dict[str, tuple[str, str, str]] = {
-    "Ready": ("#1E293B", "#94A3B8", "#334155"),
-    "Scanning": ("#1E1B4B", "#A5B4FC", "#4338CA"),
-    ExtractionStatus.SUCCESS.value: ("#064E3B", "#6EE7B7", "#059669"),
-    ExtractionStatus.PARTIAL_STREAM_ONLY.value: ("#451A03", "#FCD34D", "#D97706"),
-    ExtractionStatus.FAILED_DRM_PROTECTED.value: ("#4C0519", "#FDA4AF", "#E11D48"),
-    ExtractionStatus.NO_VIDEO_FOUND.value: ("#1E293B", "#CBD5E1", "#475569"),
+    "Ready": ("#132A21", "#8DB5A2", "#224738"),
+    "Scanning": ("#0E3A2A", "#6EE7B7", "#10B981"),
+    ExtractionStatus.SUCCESS.value: ("#064E3B", "#6EE7B7", "#10B981"),
+    ExtractionStatus.PARTIAL_STREAM_ONLY.value: ("#3F2A08", "#FCD34D", "#B45309"),
+    ExtractionStatus.FAILED_DRM_PROTECTED.value: ("#450A18", "#FDA4AF", "#E11D48"),
+    ExtractionStatus.NO_VIDEO_FOUND.value: ("#132A21", "#B7D4C5", "#2E5443"),
 }
 
 
@@ -280,7 +398,7 @@ class ModernCheckBox(QCheckBox):
         checked = self.isChecked()
 
         if checked:
-            fill = QColor("#4F46E5") if hovered else QColor("#6366F1")
+            fill = QColor("#22C55E") if hovered else QColor("#16A34A")
             painter.setBrush(fill)
             painter.setPen(Qt.PenStyle.NoPen)
             painter.drawRoundedRect(box_rect, 5, 5)
@@ -293,12 +411,12 @@ class ModernCheckBox(QCheckBox):
             check.lineTo(13.8, box_y + 5.8)
             painter.drawPath(check)
         else:
-            border_color = QColor("#6366F1") if hovered else QColor("#334155")
-            painter.setBrush(QColor("#0F172A"))
+            border_color = QColor("#22C55E") if hovered else QColor("#254A3B")
+            painter.setBrush(QColor("#081410"))
             painter.setPen(QPen(border_color, 1.5))
             painter.drawRoundedRect(box_rect.adjusted(1, 1, -1, -1), 5, 5)
 
-        text_color = QColor("#F8FAFC") if hovered or checked else QColor("#CBD5E1")
+        text_color = QColor("#ECFDF5") if hovered or checked else QColor("#B7D4C5")
         painter.setPen(text_color)
         text_rect = QRect(self._BOX_SIZE + self._SPACING, 0, self.width() - (self._BOX_SIZE + self._SPACING), h)
         painter.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.text())
@@ -326,14 +444,14 @@ class ThumbnailPreview(QLabel):
         painter.setClipPath(clip)
 
         grad = QLinearGradient(0, 0, THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT)
-        grad.setColorAt(0.0, QColor("#0F172A"))
-        grad.setColorAt(1.0, QColor("#090E1A"))
+        grad.setColorAt(0.0, QColor("#0F241B"))
+        grad.setColorAt(1.0, QColor("#07120E"))
         painter.fillRect(0, 0, THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT, grad)
 
         # Subtle center play circle
         cx, cy = THUMBNAIL_WIDTH // 2, THUMBNAIL_HEIGHT // 2 - 12
-        painter.setBrush(QColor("#1E293B"))
-        painter.setPen(QPen(QColor("#2B3B54"), 1.2))
+        painter.setBrush(QColor("#132A21"))
+        painter.setPen(QPen(QColor("#234B3B"), 1.2))
         painter.drawEllipse(cx - 20, cy - 20, 40, 40)
 
         triangle = QPolygonF(
@@ -343,11 +461,11 @@ class ThumbnailPreview(QLabel):
                 QPointF(cx + 9, cy),
             ]
         )
-        painter.setBrush(QColor("#6366F1"))
+        painter.setBrush(QColor("#22C55E"))
         painter.setPen(Qt.PenStyle.NoPen)
         painter.drawPolygon(triangle)
 
-        painter.setPen(QColor("#64748B"))
+        painter.setPen(QColor("#6F9986"))
         font = QFont(self.font())
         font.setPointSize(9)
         painter.setFont(font)
@@ -359,7 +477,7 @@ class ThumbnailPreview(QLabel):
 
         painter.setClipping(False)
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.setPen(QPen(QColor("#1F2D45"), 1.2))
+        painter.setPen(QPen(QColor("#1B382C"), 1.2))
         painter.drawRoundedRect(1, 1, THUMBNAIL_WIDTH - 2, THUMBNAIL_HEIGHT - 2, 12, 12)
         painter.end()
 
@@ -412,15 +530,15 @@ class ThumbnailPreview(QLabel):
             pill_h = 22
             px = THUMBNAIL_WIDTH - pill_w - 10
             py = THUMBNAIL_HEIGHT - pill_h - 10
-            painter.setBrush(QColor(11, 17, 32, 210))
+            painter.setBrush(QColor(7, 18, 14, 215))
             painter.setPen(QPen(QColor(255, 255, 255, 45), 1.0))
             painter.drawRoundedRect(px, py, pill_w, pill_h, 6, 6)
-            painter.setPen(QColor("#F8FAFC"))
+            painter.setPen(QColor("#ECFDF5"))
             painter.drawText(QRect(px, py, pill_w, pill_h), Qt.AlignmentFlag.AlignCenter, badge_text)
 
         painter.setClipping(False)
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.setPen(QPen(QColor("#26354F"), 1.2))
+        painter.setPen(QPen(QColor("#224738"), 1.2))
         painter.drawRoundedRect(1, 1, THUMBNAIL_WIDTH - 2, THUMBNAIL_HEIGHT - 2, 12, 12)
         painter.end()
 
@@ -466,7 +584,9 @@ def _short_headers_label(required_headers: str) -> str:
 
 
 class SourceCard(QFrame):
-    """Compact card displaying one detected MediaSource with one-click Copy URL."""
+    """Compact card displaying one detected MediaSource with Play and Copy URL actions."""
+
+    play_requested = pyqtSignal(object)
 
     def __init__(self, source: MediaSource, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -481,29 +601,35 @@ class SourceCard(QFrame):
         top.setSpacing(8)
 
         if source.is_stream:
-            fmt_chip = _make_chip(source.media_format.value, "#451A03", "#FCD34D", "#B45309")
+            fmt_chip = _make_chip(source.media_format.value, "#3F2A08", "#FCD34D", "#B45309")
         else:
-            fmt_chip = _make_chip(source.media_format.value, "#064E3B", "#6EE7B7", "#059669")
+            fmt_chip = _make_chip(source.media_format.value, "#064E3B", "#6EE7B7", "#10B981")
         top.addWidget(fmt_chip)
 
         res_chip = _make_chip(
             _short_resolution_label(source.resolution, source.media_format.value),
-            "#1E293B",
-            "#E2E8F0",
-            "#334155",
+            "#132A21",
+            "#D1E7DC",
+            "#224738",
         )
         res_chip.setToolTip(source.resolution)
         top.addWidget(res_chip)
 
         hdr_text = _short_headers_label(source.required_headers)
         if source.required_headers == "None":
-            hdr_chip = _make_chip(hdr_text, "#0F172A", "#94A3B8", "#1E293B")
+            hdr_chip = _make_chip(hdr_text, "#081410", "#8DB5A2", "#173126")
         else:
-            hdr_chip = _make_chip(hdr_text, "#1E1B4B", "#C7D2FE", "#4338CA")
+            hdr_chip = _make_chip(hdr_text, "#0E3A2A", "#A7F3D0", "#10B981")
         hdr_chip.setToolTip(source.required_headers)
         top.addWidget(hdr_chip)
 
         top.addStretch(1)
+
+        self.play_btn = QPushButton("Play")
+        self.play_btn.setObjectName("smallPrimaryBtn")
+        self.play_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.play_btn.clicked.connect(lambda: self.play_requested.emit(self.source))
+        top.addWidget(self.play_btn)
 
         self.copy_btn = QPushButton("Copy URL")
         self.copy_btn.setObjectName("smallBtn")
@@ -549,9 +675,9 @@ class MainWindow(QMainWindow):
     def __init__(self, initial_url: str | None = None) -> None:
         super().__init__()
         self.setWindowTitle("Video Source Extractor")
-        self.resize(940, 660)
-        self.setMinimumSize(780, 560)
-        self.setStyleSheet(DARK_STYLESHEET)
+        self.resize(1040, 720)
+        self.setMinimumSize(860, 600)
+        self.setStyleSheet(DARK_GREEN_STYLESHEET)
 
         self._worker: ExtractionWorker | None = None
         self._current_result: ExtractionResult | None = None
@@ -571,7 +697,7 @@ class MainWindow(QMainWindow):
         title_box.setSpacing(2)
         title_lbl = QLabel("Video Source Extractor")
         title_lbl.setObjectName("appTitle")
-        subtitle_lbl = QLabel("Inspect webpages, capture video streams & preview thumbnails")
+        subtitle_lbl = QLabel("Inspect webpages, capture video streams & play media")
         subtitle_lbl.setObjectName("appSubtitle")
         title_box.addWidget(title_lbl)
         title_box.addWidget(subtitle_lbl)
@@ -683,6 +809,13 @@ class MainWindow(QMainWindow):
         self.meta_label.setWordWrap(True)
         preview_layout.addWidget(self.meta_label)
 
+        self.preview_play_btn = QPushButton("Play in Media Player")
+        self.preview_play_btn.setObjectName("primaryBtn")
+        self.preview_play_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.preview_play_btn.setEnabled(False)
+        self.preview_play_btn.clicked.connect(self._play_primary_source)
+        preview_layout.addWidget(self.preview_play_btn)
+
         preview_layout.addStretch(1)
         content_row.addWidget(preview_card)
 
@@ -702,15 +835,22 @@ class MainWindow(QMainWindow):
         self.sources_tab_btn.setChecked(True)
         self.sources_tab_btn.setCursor(Qt.CursorShape.PointingHandCursor)
 
+        self.player_tab_btn = QPushButton("Media Player")
+        self.player_tab_btn.setObjectName("tabBtn")
+        self.player_tab_btn.setCheckable(True)
+        self.player_tab_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+
         self.report_tab_btn = QPushButton("Full Report")
         self.report_tab_btn.setObjectName("tabBtn")
         self.report_tab_btn.setCheckable(True)
         self.report_tab_btn.setCursor(Qt.CursorShape.PointingHandCursor)
 
         self.sources_tab_btn.clicked.connect(lambda: self._switch_tab(0))
-        self.report_tab_btn.clicked.connect(lambda: self._switch_tab(1))
+        self.player_tab_btn.clicked.connect(lambda: self._switch_tab(1))
+        self.report_tab_btn.clicked.connect(lambda: self._switch_tab(2))
 
         tab_bar.addWidget(self.sources_tab_btn)
+        tab_bar.addWidget(self.player_tab_btn)
         tab_bar.addWidget(self.report_tab_btn)
         tab_bar.addStretch(1)
 
@@ -744,7 +884,11 @@ class MainWindow(QMainWindow):
         self.sources_scroll.setWidget(self.sources_container)
         self.stack.addWidget(self.sources_scroll)
 
-        # Page 1: Monospace Full Report
+        # Page 1: Integrated Media Player
+        self.media_player = MediaPlayerWidget()
+        self.stack.addWidget(self.media_player)
+
+        # Page 2: Monospace Full Report
         self.report_view = QPlainTextEdit()
         self.report_view.setObjectName("reportView")
         self.report_view.setReadOnly(True)
@@ -758,7 +902,7 @@ class MainWindow(QMainWindow):
         self._render_empty_sources("Paste a URL above and click Extract to inspect video sources.")
 
     def _set_status_pill(self, label: str) -> None:
-        bg, fg, border = _STATUS_PILL_STYLES.get(label, ("#1E293B", "#CBD5E1", "#334155"))
+        bg, fg, border = _STATUS_PILL_STYLES.get(label, ("#132A21", "#D1E7DC", "#224738"))
         self.status_pill.setText(label)
         self.status_pill.setStyleSheet(
             f"background-color: {bg}; color: {fg}; border: 1px solid {border}; "
@@ -768,7 +912,8 @@ class MainWindow(QMainWindow):
     def _switch_tab(self, index: int) -> None:
         self.stack.setCurrentIndex(index)
         self.sources_tab_btn.setChecked(index == 0)
-        self.report_tab_btn.setChecked(index == 1)
+        self.player_tab_btn.setChecked(index == 1)
+        self.report_tab_btn.setChecked(index == 2)
 
     def build_config(self) -> ExtractionConfig:
         """Build an ExtractionConfig from the current checkbox states."""
@@ -818,6 +963,8 @@ class MainWindow(QMainWindow):
 
         self._set_busy(True)
         self._set_status_pill("Scanning")
+        self.preview_play_btn.setEnabled(False)
+        self.media_player.stop()
         self.title_label.setText(parsed.netloc)
         self.summary_label.setText("Loading page and inspecting network & DOM...")
         self.meta_label.setText("")
@@ -882,13 +1029,25 @@ class MainWindow(QMainWindow):
         )
 
         self._populate_sources_view(result)
+        self.media_player.set_sources(result.sources)
+        self.preview_play_btn.setEnabled(bool(result.sources))
         self._refresh_report_text()
+
+    def _play_source(self, source: MediaSource) -> None:
+        self._switch_tab(1)
+        self.media_player.load_source(source, auto_play=True)
+
+    def _play_primary_source(self) -> None:
+        if self._current_result and self._current_result.sources:
+            self._play_source(self._current_result.sources[0])
 
     def _populate_sources_view(self, result: ExtractionResult) -> None:
         self._clear_sources_layout()
 
         for src in result.sources:
-            self.sources_list_layout.addWidget(SourceCard(src))
+            card = SourceCard(src)
+            card.play_requested.connect(self._play_source)
+            self.sources_list_layout.addWidget(card)
 
         if result.status != ExtractionStatus.SUCCESS:
             card = QFrame()
@@ -898,14 +1057,14 @@ class MainWindow(QMainWindow):
             t_layout.setSpacing(6)
 
             hdr = QLabel("Troubleshooting / Next Steps")
-            hdr.setStyleSheet("color: #E2E8F0; font-size: 12px; font-weight: 700;")
+            hdr.setStyleSheet("color: #ECFDF5; font-size: 12px; font-weight: 700;")
             t_layout.addWidget(hdr)
 
             if result.status == ExtractionStatus.PARTIAL_STREAM_ONLY and result.sources:
                 msg = QLabel(
                     "Direct .mp4 download was unavailable; use yt-dlp or ffmpeg with the captured stream manifest."
                 )
-                msg.setStyleSheet("color: #94A3B8; font-size: 11px;")
+                msg.setStyleSheet("color: #8DB5A2; font-size: 11px;")
                 msg.setWordWrap(True)
                 t_layout.addWidget(msg)
 
@@ -933,7 +1092,7 @@ class MainWindow(QMainWindow):
             else:
                 notes_txt = "\n".join(f"• {n}" for n in result.notes) if result.notes else "No media streams detected."
                 msg = QLabel(notes_txt)
-                msg.setStyleSheet("color: #94A3B8; font-size: 11px;")
+                msg.setStyleSheet("color: #8DB5A2; font-size: 11px;")
                 msg.setWordWrap(True)
                 t_layout.addWidget(msg)
 
@@ -978,7 +1137,7 @@ class MainWindow(QMainWindow):
             Path(path_str).write_text(text + "\n", encoding="utf-8")
 
     def reset_view(self) -> None:
-        """Clear input and reset preview and results back to the idle state."""
+        """Clear input and reset preview, media player, and results back to the idle state."""
         self._current_result = None
         self.url_input.clear()
         self._set_status_pill("Ready")
@@ -986,6 +1145,8 @@ class MainWindow(QMainWindow):
         self.summary_label.setText("Enter a public URL and click Extract to inspect video sources.")
         self.meta_label.setText("")
         self.thumbnail_preview.set_placeholder("Video thumbnail preview")
+        self.preview_play_btn.setEnabled(False)
+        self.media_player.clear()
         self.copy_report_btn.setEnabled(False)
         self.save_report_btn.setEnabled(False)
         self.report_view.clear()
@@ -993,6 +1154,7 @@ class MainWindow(QMainWindow):
         self._switch_tab(0)
 
     def closeEvent(self, event) -> None:  # noqa: N802
+        self.media_player.cleanup()
         if self._worker is not None and self._worker.isRunning():
             self._worker.wait(5000)
         super().closeEvent(event)
