@@ -11,7 +11,12 @@ import pytest
 from video_src_extractor.extractor import ExtractionConfig, extract_media_async
 from video_src_extractor.models import ExtractionStatus, MediaFormat
 
-_TEST_CFG = ExtractionConfig(timeout_seconds=15.0, interaction_wait_seconds=0.8, headless=True)
+_TEST_CFG = ExtractionConfig(
+    timeout_seconds=15.0,
+    interaction_wait_seconds=0.8,
+    headless=True,
+    allow_private_networks=True,
+)
 
 
 @pytest.mark.asyncio
@@ -122,7 +127,15 @@ async def test_e2e_no_video(fixture_server):
 def test_cli_single_url_and_json_and_interactive_prompt(fixture_server):
     # 1. Single URL Markdown output
     proc = subprocess.run(
-        [sys.executable, "-m", "video_src_extractor", f"{fixture_server.base_url}/direct-mp4", "--wait", "0.5"],
+        [
+            sys.executable,
+            "-m",
+            "video_src_extractor",
+            f"{fixture_server.base_url}/direct-mp4",
+            "--wait",
+            "0.5",
+            "--allow-private-networks",
+        ],
         capture_output=True,
         text=True,
         check=False,
@@ -135,7 +148,16 @@ def test_cli_single_url_and_json_and_interactive_prompt(fixture_server):
 
     # 2. Interactive stdin prompt (no positional URL)
     proc_prompt = subprocess.run(
-        [sys.executable, "-m", "video_src_extractor", "--format", "json", "--wait", "0.5"],
+        [
+            sys.executable,
+            "-m",
+            "video_src_extractor",
+            "--format",
+            "json",
+            "--wait",
+            "0.5",
+            "--allow-private-networks",
+        ],
         input=f"{fixture_server.base_url}/lazy-hls\n",
         capture_output=True,
         text=True,
@@ -151,7 +173,15 @@ def test_cli_single_url_and_json_and_interactive_prompt(fixture_server):
 
     # 3. Interactive loop (-i) with exit code 0
     proc_loop = subprocess.run(
-        [sys.executable, "-m", "video_src_extractor", "-i", "--wait", "0.5"],
+        [
+            sys.executable,
+            "-m",
+            "video_src_extractor",
+            "-i",
+            "--wait",
+            "0.5",
+            "--allow-private-networks",
+        ],
         input=f"{fixture_server.base_url}/no-video\nq\n",
         capture_output=True,
         text=True,

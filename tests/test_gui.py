@@ -181,7 +181,10 @@ def test_gui_apply_results_all_statuses_and_json_toggle(qapp, sample_png_bytes, 
 
 
 def test_gui_end_to_end_extraction_against_fixture_server(qapp, fixture_server):
-    win = MainWindow(initial_url=f"{fixture_server.base_url}/direct-mp4")
+    win = MainWindow(
+        initial_url=f"{fixture_server.base_url}/direct-mp4",
+        allow_private_networks=True,
+    )
     win.extended_wait_checkbox.setChecked(False)
     win.show()
     win.start_extraction()

@@ -9,6 +9,7 @@ from urllib.parse import urljoin
 
 from .filters import format_dimensions
 from .models import DrmSignal
+from .security import MAX_HLS_LINES, MAX_MANIFEST_BYTES, is_http_url
 
 # Standard DRM UUIDs
 _WIDEVINE_UUID = "edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"
@@ -20,6 +21,7 @@ _HLS_RESOLUTION_RE = re.compile(r"RESOLUTION\s*=\s*(\d+)x(\d+)", re.IGNORECASE)
 _HLS_BANDWIDTH_RE = re.compile(r"BANDWIDTH\s*=\s*(\d+)", re.IGNORECASE)
 _HLS_METHOD_RE = re.compile(r"METHOD\s*=\s*([A-Z0-9\-]+)", re.IGNORECASE)
 _HLS_KEYFORMAT_RE = re.compile(r'KEYFORMAT\s*=\s*"([^"]+)"', re.IGNORECASE)
+_XML_DANGEROUS_DECL_RE = re.compile(r"<!\s*(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
 
 
 @dataclass
@@ -68,14 +70,18 @@ def _identify_drm_system(text: str) -> str | None:
 def parse_hls_manifest(text: str, base_url: str) -> ManifestAnalysis:
     """Parse an HLS .m3u8 playlist for resolution variants, child URLs, and DRM keys."""
     analysis = ManifestAnalysis()
-    if not text:
+    if not text or len(text) > MAX_MANIFEST_BYTES:
         return analysis
 
     dims: list[tuple[int, int]] = []
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
     expect_variant_uri = False
 
-    for line in lines:
+    for line_idx, raw_line in enumerate(text.splitlines()):
+        if line_idx >= MAX_HLS_LINES:
+            break
+        line = raw_line.strip()
+        if not line:
+            continue
         if line.startswith("#EXT-X-STREAM-INF"):
             analysis.is_master_playlist = True
             expect_variant_uri = True
@@ -85,7 +91,9 @@ def parse_hls_manifest(text: str, base_url: str) -> ManifestAnalysis:
             continue
 
         if expect_variant_uri and not line.startswith("#"):
-            analysis.variant_urls.append(urljoin(base_url, line))
+            variant_url = urljoin(base_url, line)
+            if is_http_url(variant_url):
+                analysis.variant_urls.append(variant_url)
             expect_variant_uri = False
             continue
         expect_variant_uri = False
@@ -126,7 +134,9 @@ def parse_hls_manifest(text: str, base_url: str) -> ManifestAnalysis:
 def parse_dash_manifest(text: str, base_url: str) -> ManifestAnalysis:
     """Parse a DASH .mpd XML manifest for Representation resolutions and ContentProtection DRM."""
     analysis = ManifestAnalysis()
-    if not text:
+    if not text or len(text) > MAX_MANIFEST_BYTES:
+        return analysis
+    if _XML_DANGEROUS_DECL_RE.search(text):
         return analysis
 
     try:
@@ -138,12 +148,22 @@ def parse_dash_manifest(text: str, base_url: str) -> ManifestAnalysis:
     has_cenc_mp4protection = False
     drm_systems: list[str] = []
 
-    for elem in root.iter():
+    def _walk(
+        elem: ET.Element,
+        parent_width: str | None = None,
+        parent_height: str | None = None,
+    ) -> None:
+        nonlocal has_cenc_mp4protection
         tag = elem.tag.split("}")[-1] if "}" in elem.tag else elem.tag
 
-        if tag == "Representation":
-            w_str = elem.attrib.get("width")
-            h_str = elem.attrib.get("height")
+        next_w = parent_width
+        next_h = parent_height
+        if tag == "AdaptationSet":
+            next_w = elem.attrib.get("width") or parent_width
+            next_h = elem.attrib.get("height") or parent_height
+        elif tag == "Representation":
+            w_str = elem.attrib.get("width") or parent_width
+            h_str = elem.attrib.get("height") or parent_height
             if w_str and h_str:
                 try:
                     w, h = int(w_str), int(h_str)
@@ -151,7 +171,6 @@ def parse_dash_manifest(text: str, base_url: str) -> ManifestAnalysis:
                         dims.append((w, h))
                 except ValueError:
                     pass
-
         elif tag == "ContentProtection":
             scheme = elem.attrib.get("schemeIdUri", "")
             value = elem.attrib.get("value", "")
@@ -161,6 +180,11 @@ def parse_dash_manifest(text: str, base_url: str) -> ManifestAnalysis:
                     drm_systems.append(drm_sys)
             elif "mp4protection" in scheme.lower() and value.lower() in ("cenc", "cbcs", "cbc1", "cens"):
                 has_cenc_mp4protection = True
+
+        for child in elem:
+            _walk(child, next_w, next_h)
+
+    _walk(root)
 
     for sys_name in drm_systems:
         analysis.drm_signals.append(

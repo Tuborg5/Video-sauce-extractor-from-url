@@ -22,6 +22,7 @@ from .filters import (
     is_manifest_format,
     is_stream_format,
     parse_total_size_bytes,
+    should_block_request_url,
     should_skip_iframe_url,
 )
 from .manifests import ManifestAnalysis, parse_dash_manifest, parse_hls_manifest
@@ -34,13 +35,43 @@ from .models import (
     MediaFormat,
     MediaSource,
 )
+from .security import (
+    MAX_MANIFEST_BYTES,
+    MAX_THUMBNAIL_BYTES,
+    SAFE_IMAGE_CONTENT_TYPES,
+    UnsafeUrlError,
+    is_safe_image_bytes,
+    safe_async_fetch,
+    same_origin,
+    validate_safe_url,
+    validate_safe_url_async,
+)
 from .validator import _build_cookie_header, validate_media_url
 
 logger = logging.getLogger(__name__)
 
+MAX_FRAMES = 25
+MAX_CAPTURED_URLS = 500
+
 DEFAULT_USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+
+_HARDENED_CHROMIUM_ARGS: tuple[str, ...] = (
+    "--disable-extensions",
+    "--disable-background-networking",
+    "--disable-sync",
+    "--disable-translate",
+    "--disable-default-apps",
+    "--disable-component-update",
+    "--disable-gpu",
+    "--disable-webgl",
+    "--disable-3d-apis",
+    "--mute-audio",
+    "--no-first-run",
+    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+    "--disable-features=MediaRouter,DialMediaRouteProvider",
 )
 
 
@@ -54,22 +85,28 @@ class ExtractionConfig:
     verify_urls: bool = True
     user_agent: str | None = None
     capture_thumbnail: bool = False
+    allow_private_networks: bool = False
+    block_ads: bool = True
+    strict_js_isolation: bool = False
+    max_total_timeout_seconds: float | None = None
 
 
-def _validate_target_url(url: str) -> str:
+def _validate_target_url(url: str, *, allow_private_networks: bool = False) -> str:
     cleaned = url.strip()
     parsed = urlparse(cleaned)
     if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
         raise ValueError(f"Invalid target URL (must start with http:// or https://): {url!r}")
-    return cleaned
+    return validate_safe_url(cleaned, allow_private_networks=allow_private_networks)
 
 
 async def _read_manifest_body(response: Response, captured: CapturedRequest) -> None:
-    """Safely read text body of a manifest response (<5 MB)."""
+    """Safely read text body of a manifest response (<5 MB) with timeout."""
+    if captured.content_length is not None and captured.content_length > MAX_MANIFEST_BYTES:
+        return
     try:
-        text = await response.text()
-        if len(text) <= 5 * 1024 * 1024:
-            captured.body_text = text
+        body = await asyncio.wait_for(response.body(), timeout=5.0)
+        if len(body) <= MAX_MANIFEST_BYTES:
+            captured.body_text = body.decode("utf-8", errors="replace")
     except Exception:
         pass
 
@@ -162,24 +199,80 @@ async def _download_thumbnail_bytes(
     user_agent: str,
     cookies: list[dict],
     client: httpx.AsyncClient,
+    allow_private_networks: bool = False,
 ) -> bytes | None:
-    """Download a thumbnail image URL (up to 5 MB) using browser UA, Referer, and cookies."""
+    """Download a safe raster thumbnail image URL (up to 5 MB) with SSRF/redirect guards."""
     headers: dict[str, str] = {"User-Agent": user_agent, "Referer": page_url}
-    cookie_hdr = _build_cookie_header(url, cookies)
-    if cookie_hdr:
-        headers["Cookie"] = cookie_hdr
     try:
-        resp = await client.get(url, headers=headers, follow_redirects=True)
-    except httpx.HTTPError:
+        resp = await safe_async_fetch(
+            client,
+            "GET",
+            url,
+            headers=headers,
+            allow_private_networks=allow_private_networks,
+            read_body=True,
+            max_bytes=MAX_THUMBNAIL_BYTES,
+            cookies=cookies,
+            cookie_header_builder=_build_cookie_header,
+        )
+    except (httpx.HTTPError, UnsafeUrlError):
         return None
-    if resp.status_code != 200:
+    if resp.exceeded_limit or resp.status_code != 200 or not resp.content:
         return None
-    ct = resp.headers.get("content-type", "").split(";", 1)[0].strip().lower()
-    if ct and not ct.startswith("image/"):
+    ct = ""
+    for k, v in resp.headers.items():
+        if k.lower() == "content-type":
+            ct = v.split(";", 1)[0].strip().lower()
+            break
+    if ct and ct not in SAFE_IMAGE_CONTENT_TYPES:
         return None
-    if not resp.content or len(resp.content) > 5 * 1024 * 1024:
+    if not is_safe_image_bytes(resp.content):
         return None
     return resp.content
+
+
+async def _wait_initial_load(
+    page,
+    primary_media_event: asyncio.Event,
+    timeout_seconds: float,
+) -> None:
+    """Wait briefly for networkidle or early primary media discovery."""
+    if primary_media_event.is_set() or timeout_seconds <= 0:
+        return
+    net_task = asyncio.create_task(
+        page.wait_for_load_state("networkidle", timeout=int(timeout_seconds * 1000))
+    )
+    evt_task = asyncio.create_task(primary_media_event.wait())
+    try:
+        _, pending = await asyncio.wait(
+            {net_task, evt_task},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+    finally:
+        # Consume any exception from net_task if it finished with PlaywrightTimeoutError
+        if net_task.done() and not net_task.cancelled():
+            net_task.exception()
+
+
+async def _wait_for_media_event(
+    primary_media_event: asyncio.Event,
+    max_wait_seconds: float,
+    *,
+    grace_seconds: float = 0.35,
+) -> None:
+    """Wait up to max_wait_seconds for primary_media_event, then allow a short grace window."""
+    if max_wait_seconds <= 0:
+        return
+    try:
+        await asyncio.wait_for(primary_media_event.wait(), timeout=max_wait_seconds)
+        if grace_seconds > 0:
+            await asyncio.sleep(grace_seconds)
+    except asyncio.TimeoutError:
+        pass
 
 
 async def extract_media_async(
@@ -191,8 +284,10 @@ async def extract_media_async(
     """
     cfg = config or ExtractionConfig()
     try:
-        clean_url = _validate_target_url(target_url)
-    except ValueError as exc:
+        clean_url = _validate_target_url(
+            target_url, allow_private_networks=cfg.allow_private_networks
+        )
+    except (ValueError, UnsafeUrlError) as exc:
         return ExtractionResult(
             target_url=target_url,
             status=ExtractionStatus.NO_VIDEO_FOUND,
@@ -211,22 +306,112 @@ async def extract_media_async(
     cookies: list[dict] = []
     clean_page_title: str | None = None
     fallback_screenshot: bytes | None = None
+    early_result: ExtractionResult | None = None
 
-    try:
+    overall_timeout = cfg.max_total_timeout_seconds or max(cfg.timeout_seconds * 2.5, 45.0)
+
+    async def _run_browser_session() -> None:
+        nonlocal cookies, clean_page_title, fallback_screenshot, early_result
+
+        launch_args = list(_HARDENED_CHROMIUM_ARGS)
+        if cfg.strict_js_isolation:
+            launch_args.append("--js-flags=--jitless")
+
         async with async_playwright() as pw:
-            browser = await pw.chromium.launch(headless=cfg.headless)
+            browser = await pw.chromium.launch(headless=cfg.headless, args=launch_args)
             try:
                 context = await browser.new_context(
                     user_agent=user_agent,
                     viewport={"width": 1280, "height": 800},
+                    accept_downloads=False,
+                    service_workers="block",
+                    permissions=[],
+                    ignore_https_errors=False,
+                    bypass_csp=False,
                 )
                 await context.add_init_script(EME_OBSERVER_INIT_SCRIPT)
                 page = await context.new_page()
+
+                host_safety_cache: dict[str, bool] = {}
+                primary_media_event = asyncio.Event()
+                triggering_active = False
+
+                async def _close_unwanted_page(unwanted) -> None:
+                    try:
+                        await unwanted.close()
+                    except Exception:
+                        pass
+
+                def _on_popup(popup) -> None:
+                    asyncio.create_task(_close_unwanted_page(popup))
+
+                def _on_context_page(new_page) -> None:
+                    if new_page != page:
+                        asyncio.create_task(_close_unwanted_page(new_page))
+
+                page.on("popup", _on_popup)
+                context.on("page", _on_context_page)
+
+                async def _safe_abort(route, reason: str = "blockedbyclient") -> None:
+                    try:
+                        await route.abort(reason)
+                    except Exception:
+                        pass
+
+                async def _safe_continue(route) -> None:
+                    try:
+                        await route.continue_()
+                    except Exception:
+                        pass
+
+                async def _route_handler(route) -> None:
+                    request = route.request
+                    req_url = request.url
+                    scheme = urlparse(req_url).scheme.lower()
+                    if scheme in ("blob", "data"):
+                        await _safe_continue(route)
+                        return
+                    if scheme not in ("http", "https"):
+                        await _safe_abort(route, "blockedbyclient")
+                        return
+
+                    try:
+                        await validate_safe_url_async(
+                            req_url,
+                            allow_private_networks=cfg.allow_private_networks,
+                            host_cache=host_safety_cache,
+                        )
+                    except UnsafeUrlError:
+                        await _safe_abort(route, "blockedbyclient")
+                        return
+
+                    if triggering_active and request.is_navigation_request():
+                        try:
+                            if request.frame == page.main_frame:
+                                current_page_url = page.url or clean_url
+                                if not same_origin(req_url, current_page_url):
+                                    await _safe_abort(route, "aborted")
+                                    return
+                        except Exception:
+                            pass
+
+                    if cfg.block_ads and should_block_request_url(
+                        req_url,
+                        request.resource_type,
+                        capture_thumbnail=cfg.capture_thumbnail,
+                    ):
+                        await _safe_abort(route, "blockedbyclient")
+                        return
+
+                    await _safe_continue(route)
+
+                await context.route("**/*", _route_handler)
 
                 def on_request(request) -> None:
                     sig = detect_license_request(request.url, None)
                     if sig:
                         _merge_drm_signals(drm_signals, [sig])
+                        primary_media_event.set()
 
                 def on_response(response: Response) -> None:
                     url = response.url
@@ -236,12 +421,22 @@ async def extract_media_async(
                     sig = detect_license_request(url, ct)
                     if sig:
                         _merge_drm_signals(drm_signals, [sig])
+                        primary_media_event.set()
 
-                    if response.status >= 400:
+                    req_method = response.request.method.upper()
+                    if req_method in ("OPTIONS", "HEAD") or response.status == 204 or response.status >= 400:
                         return
 
-                    fmt = classify_media_format(url, ct)
+                    fmt = classify_media_format(
+                        url,
+                        ct,
+                        content_disposition=headers.get("content-disposition"),
+                        resource_type=response.request.resource_type,
+                    )
                     if fmt is None:
+                        return
+
+                    if url not in captured_by_url and len(captured_by_url) >= MAX_CAPTURED_URLS:
                         return
 
                     try:
@@ -258,7 +453,7 @@ async def extract_media_async(
                         req_headers = dict(response.request.headers)
                         captured = CapturedRequest(
                             url=url,
-                            method=response.request.method,
+                            method=req_method,
                             resource_type=response.request.resource_type,
                             request_headers=req_headers,
                             frame_url=frame_url,
@@ -280,10 +475,17 @@ async def extract_media_async(
                         is_manifest_format(fmt)
                         and captured.body_text is None
                         and response.status in (200, 206)
-                        and (total_size is None or total_size < 5 * 1024 * 1024)
+                        and (total_size is None or total_size <= MAX_MANIFEST_BYTES)
                     ):
                         task = asyncio.create_task(_read_manifest_body(response, captured))
                         pending_tasks.append(task)
+
+                    if not is_ad_url(url):
+                        if is_manifest_format(fmt) or (
+                            not is_stream_format(fmt)
+                            and (total_size is None or total_size >= MIN_PRIMARY_VIDEO_BYTES)
+                        ):
+                            primary_media_event.set()
 
                 page.on("request", on_request)
                 page.on("response", on_response)
@@ -294,10 +496,11 @@ async def extract_media_async(
                     wait_until="domcontentloaded",
                     timeout=int(cfg.timeout_seconds * 1000),
                 )
-                try:
-                    await page.wait_for_load_state("networkidle", timeout=3000)
-                except PlaywrightTimeoutError:
-                    pass
+                await _wait_initial_load(
+                    page,
+                    primary_media_event,
+                    min(1.5, cfg.timeout_seconds),
+                )
 
                 # Check HTTP status, paywall, and CAPTCHA restrictions
                 main_status = main_response.status if main_response else None
@@ -320,25 +523,27 @@ async def extract_media_async(
                     _merge_drm_signals(drm_signals, page_restrictions)
                     if any(s.kind == "captcha" for s in page_restrictions):
                         notes.append(page_restrictions[0].detail)
-                        return ExtractionResult(
+                        early_result = ExtractionResult(
                             target_url=clean_url,
                             status=ExtractionStatus.NO_VIDEO_FOUND,
                             drm_signals=drm_signals,
                             notes=notes,
                             page_title=clean_page_title,
                         )
+                        return
                     if any(s.kind == "paywall" for s in page_restrictions):
-                        return ExtractionResult(
+                        early_result = ExtractionResult(
                             target_url=clean_url,
                             status=ExtractionStatus.FAILED_DRM_PROTECTED,
                             drm_signals=drm_signals,
                             notes=[s.detail for s in page_restrictions],
                             page_title=clean_page_title,
                         )
+                        return
 
                 # Step 1: Static & DOM Inspection across main frame and loaded child frames
                 async def _scan_all_frames() -> None:
-                    for frame in page.frames:
+                    for frame in page.frames[:MAX_FRAMES]:
                         is_main = frame == page.main_frame
                         if not is_main and should_skip_iframe_url(frame.url):
                             continue
@@ -358,13 +563,18 @@ async def extract_media_async(
                 # Check EME and already-captured manifest DRM early
                 _merge_drm_signals(drm_signals, await collect_eme_signals(page))
                 for cap in captured_by_url.values():
-                    fmt = classify_media_format(cap.url, cap.content_type)
+                    fmt = classify_media_format(
+                        cap.url,
+                        cap.content_type,
+                        content_disposition=cap.response_headers.get("content-disposition"),
+                        resource_type=cap.resource_type,
+                    )
                     if fmt and is_manifest_format(fmt) and cap.body_text:
                         analysis = _analyze_manifest(cap.url, fmt, cap.body_text)
                         _merge_drm_signals(drm_signals, analysis.drm_signals)
 
                 if any(s.kind in ("eme", "hls_drm", "dash_drm", "license_request", "paywall") for s in drm_signals):
-                    return ExtractionResult(
+                    early_result = ExtractionResult(
                         target_url=clean_url,
                         status=ExtractionStatus.FAILED_DRM_PROTECTED,
                         drm_signals=drm_signals,
@@ -373,34 +583,42 @@ async def extract_media_async(
                         page_title=clean_page_title,
                         thumbnail_url=thumbnail_urls[0] if thumbnail_urls else None,
                     )
+                    return
 
                 # Step 3: Playback Triggering (if no primary non-blob media found initially)
                 if not _has_primary_candidate(captured_by_url, dom_candidates):
                     logger.info("No primary media found initially; triggering playback.")
-                    triggered = await trigger_playback_in_frame(page.main_frame)
+                    primary_media_event.clear()
+                    wait_seconds = max(cfg.interaction_wait_seconds, 0.5)
+                    triggering_active = True
+                    try:
+                        triggered = await trigger_playback_in_frame(page.main_frame)
 
-                    for frame in page.frames:
-                        if frame == page.main_frame or should_skip_iframe_url(frame.url):
-                            continue
-                        if await trigger_playback_in_frame(frame):
-                            triggered = True
-
-                    # Always wait briefly when no media was found yet (or if clicked)
-                    wait_ms = int(max(cfg.interaction_wait_seconds, 0.5) * 1000)
-                    await page.wait_for_timeout(wait_ms)
-
-                    # Re-scan frames in case clicking injected new <video> or <iframe>
-                    prev_frame_urls = {f.url for f in page.frames}
-                    await _scan_all_frames()
-                    if not _has_primary_candidate(captured_by_url, dom_candidates):
-                        # Click inside any newly added non-ad child frames
-                        for frame in page.frames:
+                        for frame in page.frames[:MAX_FRAMES]:
                             if frame == page.main_frame or should_skip_iframe_url(frame.url):
                                 continue
-                            if frame.url not in prev_frame_urls or not triggered:
-                                if await trigger_playback_in_frame(frame):
-                                    await page.wait_for_timeout(wait_ms)
-                                    await _scan_all_frames()
+                            if await trigger_playback_in_frame(frame):
+                                triggered = True
+
+                        await _wait_for_media_event(primary_media_event, wait_seconds)
+
+                        # Re-scan frames in case clicking injected new <video> or <iframe>
+                        prev_frame_urls = {f.url for f in page.frames[:MAX_FRAMES]}
+                        await _scan_all_frames()
+                        if not _has_primary_candidate(captured_by_url, dom_candidates):
+                            # Click inside any newly added non-ad child frames
+                            for frame in page.frames[:MAX_FRAMES]:
+                                if frame == page.main_frame or should_skip_iframe_url(frame.url):
+                                    continue
+                                if frame.url not in prev_frame_urls or not triggered:
+                                    primary_media_event.clear()
+                                    if await trigger_playback_in_frame(frame):
+                                        await _wait_for_media_event(primary_media_event, wait_seconds)
+                                        await _scan_all_frames()
+                                        if _has_primary_candidate(captured_by_url, dom_candidates):
+                                            break
+                    finally:
+                        triggering_active = False
 
                     _merge_drm_signals(drm_signals, await collect_eme_signals(page))
 
@@ -409,7 +627,24 @@ async def extract_media_async(
                     fallback_screenshot = await _capture_fallback_screenshot(page)
                 cookies = await context.cookies()
             finally:
-                await browser.close()
+                try:
+                    await browser.close()
+                except Exception:
+                    pass
+
+    try:
+        await asyncio.wait_for(_run_browser_session(), timeout=overall_timeout)
+    except asyncio.TimeoutError:
+        logger.warning("Extraction timed out after %.1fs for %s", overall_timeout, clean_url)
+        return ExtractionResult(
+            target_url=clean_url,
+            status=ExtractionStatus.NO_VIDEO_FOUND,
+            drm_signals=drm_signals,
+            blob_urls_detected=blob_urls,
+            error=f"Extraction timed out after {overall_timeout:.1f}s",
+            notes=[f"Extraction timed out after {overall_timeout:.1f}s"],
+            page_title=clean_page_title,
+        )
     except Exception as exc:
         logger.exception("Extraction error for %s", clean_url)
         return ExtractionResult(
@@ -421,12 +656,20 @@ async def extract_media_async(
             notes=[f"Navigation/extraction error: {exc}"],
         )
 
+    if early_result is not None:
+        return early_result
+
     # Step 4: Manifest Analysis, Deduplication, Filtering, and Validation
     manifest_analyses: dict[str, ManifestAnalysis] = {}
     variant_urls: set[str] = set()
 
     for cap in captured_by_url.values():
-        fmt = classify_media_format(cap.url, cap.content_type)
+        fmt = classify_media_format(
+            cap.url,
+            cap.content_type,
+            content_disposition=cap.response_headers.get("content-disposition"),
+            resource_type=cap.resource_type,
+        )
         if fmt and is_manifest_format(fmt) and cap.body_text:
             analysis = _analyze_manifest(cap.url, fmt, cap.body_text)
             manifest_analyses[cap.url] = analysis
@@ -456,7 +699,12 @@ async def extract_media_async(
     raw_sources: list[MediaSource] = []
 
     for cap in captured_by_url.values():
-        fmt = classify_media_format(cap.url, cap.content_type)
+        fmt = classify_media_format(
+            cap.url,
+            cap.content_type,
+            content_disposition=cap.response_headers.get("content-disposition"),
+            resource_type=cap.resource_type,
+        )
         if fmt is None:
             continue
         analysis = manifest_analyses.get(cap.url)
@@ -508,9 +756,16 @@ async def extract_media_async(
 
     if cfg.verify_urls and filtered_sources:
         verified_sources: list[MediaSource] = []
-        async with httpx.AsyncClient(timeout=min(cfg.timeout_seconds, 15.0)) as client:
-            for src in filtered_sources:
-                is_man = is_manifest_format(src.media_format)
+        sem = asyncio.Semaphore(4)
+
+        async def _validate_one(src: MediaSource, client: httpx.AsyncClient):
+            is_man = is_manifest_format(src.media_format)
+            obs_headers = (
+                captured_by_url[src.url].request_headers
+                if src.url in captured_by_url
+                else None
+            )
+            async with sem:
                 outcome = await validate_media_url(
                     src.url,
                     page_url=clean_url,
@@ -519,7 +774,17 @@ async def extract_media_async(
                     cookies=cookies,
                     client=client,
                     is_manifest=is_man,
+                    allow_private_networks=cfg.allow_private_networks,
+                    observed_headers=obs_headers,
                 )
+            return src, is_man, outcome
+
+        async with httpx.AsyncClient(timeout=min(cfg.timeout_seconds, 15.0)) as client:
+            outcomes = await asyncio.gather(
+                *(_validate_one(src, client) for src in filtered_sources)
+            )
+
+            for src, is_man, outcome in outcomes:
                 if outcome.reachable:
                     src.required_headers = outcome.required_headers_label
                     src.required_headers_dict = outcome.required_headers_dict
@@ -586,6 +851,7 @@ async def extract_media_async(
                         user_agent=user_agent,
                         cookies=cookies,
                         client=thumb_client,
+                        allow_private_networks=cfg.allow_private_networks,
                     )
                     if downloaded:
                         thumbnail_bytes = downloaded

@@ -8,6 +8,13 @@ from urllib.parse import urlparse
 import httpx
 
 from .filters import parse_total_size_bytes
+from .security import (
+    MAX_MANIFEST_BYTES,
+    SafeHttpResponse,
+    UnsafeUrlError,
+    is_http_url,
+    safe_async_fetch,
+)
 
 _PROBE_MINIMAL_UA = "python-httpx/0.27"
 
@@ -50,13 +57,25 @@ def _build_cookie_header(url: str, cookies: list[dict]) -> str:
     return "; ".join(pairs)
 
 
-def _is_valid_media_response(resp: httpx.Response) -> bool:
+def _is_valid_media_response(resp: SafeHttpResponse) -> bool:
     if resp.status_code not in (200, 206):
         return False
-    ct = resp.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    ct = ""
+    for k, v in resp.headers.items():
+        if k.lower() == "content-type":
+            ct = v.split(";", 1)[0].strip().lower()
+            break
     if ct in ("text/html", "application/xhtml+xml"):
         return False
     return True
+
+
+def _get_header_ci(headers: dict[str, str], name: str) -> str | None:
+    target = name.lower()
+    for k, v in headers.items():
+        if k.lower() == target:
+            return v
+    return None
 
 
 async def _send_probe(
@@ -65,27 +84,67 @@ async def _send_probe(
     headers: dict[str, str],
     *,
     is_manifest: bool,
-) -> tuple[httpx.Response | None, str | None]:
-    """Send HEAD (or GET for manifests / when HEAD is unsupported) without altering the URL."""
+    allow_private_networks: bool = False,
+) -> tuple[SafeHttpResponse | None, str | None]:
+    """Send HEAD (or GET for manifests / when HEAD is unsupported) with SSRF/redirect/size guards."""
     if is_manifest:
         try:
-            resp = await client.get(url, headers=headers, follow_redirects=True)
-            body = resp.text if _is_valid_media_response(resp) and len(resp.content) < 5 * 1024 * 1024 else None
+            resp = await safe_async_fetch(
+                client,
+                "GET",
+                url,
+                headers=headers,
+                allow_private_networks=allow_private_networks,
+                read_body=True,
+                max_bytes=MAX_MANIFEST_BYTES,
+            )
+            body = (
+                resp.content.decode("utf-8", errors="replace")
+                if (not resp.exceeded_limit and _is_valid_media_response(resp))
+                else None
+            )
             return resp, body
+        except UnsafeUrlError:
+            raise
         except httpx.HTTPError:
             return None, None
 
     try:
-        resp = await client.head(url, headers=headers, follow_redirects=True)
+        resp = await safe_async_fetch(
+            client,
+            "HEAD",
+            url,
+            headers=headers,
+            allow_private_networks=allow_private_networks,
+            read_body=False,
+        )
         if resp.status_code in (400, 403, 405, 501):
             range_headers = {**headers, "Range": "bytes=0-1023"}
-            resp = await client.get(url, headers=range_headers, follow_redirects=True)
+            resp = await safe_async_fetch(
+                client,
+                "GET",
+                url,
+                headers=range_headers,
+                allow_private_networks=allow_private_networks,
+                read_body=False,
+            )
         return resp, None
+    except UnsafeUrlError:
+        raise
     except httpx.HTTPError:
         try:
             range_headers = {**headers, "Range": "bytes=0-1023"}
-            resp = await client.get(url, headers=range_headers, follow_redirects=True)
+            resp = await safe_async_fetch(
+                client,
+                "GET",
+                url,
+                headers=range_headers,
+                allow_private_networks=allow_private_networks,
+                read_body=False,
+            )
             return resp, None
+        except UnsafeUrlError:
+            raise
         except httpx.HTTPError:
             return None, None
 
@@ -104,6 +163,8 @@ async def validate_media_url(
     cookies: list[dict],
     client: httpx.AsyncClient,
     is_manifest: bool = False,
+    allow_private_networks: bool = False,
+    observed_headers: dict[str, str] | None = None,
 ) -> ValidationOutcome:
     """
     Probe a media URL progressively to verify reachability and detect required headers.
@@ -114,7 +175,21 @@ async def validate_media_url(
       3. Referer (+ User-Agent) -> Requires Referer
       4. Session Cookies (+ Referer + User-Agent) -> Requires Session Cookies
     """
-    referer_url = frame_url if frame_url and frame_url.startswith(("http://", "https://")) else page_url
+    obs_ref = _get_header_ci(observed_headers or {}, "referer")
+    obs_origin = _get_header_ci(observed_headers or {}, "origin")
+
+    if obs_ref and is_http_url(obs_ref):
+        referer_url = obs_ref.strip()
+    elif frame_url and is_http_url(frame_url):
+        referer_url = frame_url.strip()
+    else:
+        referer_url = page_url
+
+    origin_url = (
+        obs_origin.strip()
+        if (obs_origin and is_http_url(obs_origin))
+        else _origin_from_url(referer_url)
+    )
     cookie_header = _build_cookie_header(url, cookies)
 
     tiers: list[tuple[str, dict[str, str], bool]] = [
@@ -122,7 +197,7 @@ async def validate_media_url(
         (f"Requires User-Agent: {user_agent}", {"User-Agent": user_agent}, False),
         (
             f"Requires Referer: {referer_url}",
-            {"User-Agent": user_agent, "Referer": referer_url, "Origin": _origin_from_url(referer_url)},
+            {"User-Agent": user_agent, "Referer": referer_url, "Origin": origin_url},
             False,
         ),
     ]
@@ -133,7 +208,7 @@ async def validate_media_url(
                 {
                     "User-Agent": user_agent,
                     "Referer": referer_url,
-                    "Origin": _origin_from_url(referer_url),
+                    "Origin": origin_url,
                     "Cookie": cookie_header,
                 },
                 True,
@@ -144,14 +219,24 @@ async def validate_media_url(
     last_ct: str | None = None
 
     for label, hdrs, needs_cookies in tiers:
-        resp, manifest_text = await _send_probe(client, url, hdrs, is_manifest=is_manifest)
+        try:
+            resp, manifest_text = await _send_probe(
+                client,
+                url,
+                hdrs,
+                is_manifest=is_manifest,
+                allow_private_networks=allow_private_networks,
+            )
+        except UnsafeUrlError:
+            return ValidationOutcome(reachable=False)
+
         if resp is None:
             continue
         last_status = resp.status_code
-        last_ct = resp.headers.get("content-type")
+        last_ct = _get_header_ci(resp.headers, "content-type")
 
         if _is_valid_media_response(resp):
-            size_bytes = parse_total_size_bytes(dict(resp.headers))
+            size_bytes = parse_total_size_bytes(resp.headers)
             # Never store raw cookie string in exported headers dict for safe display;
             # keep non-secret headers (Referer/User-Agent) when needed.
             exported_headers: dict[str, str] = {}

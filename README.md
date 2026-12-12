@@ -32,6 +32,8 @@ video-src-extractor --interactive
 --wait SECONDS             Seconds to wait after clicking play triggers (default: 4.0)
 --headful                  Show the Chromium browser window
 --no-verify                Skip external HTTP header/size verification
+--allow-private-networks   Allow scanning localhost/private network addresses
+--no-block-ads             Disable route-level blocking of ads and trackers
 -o, --output PATH          Also write the report to a file
 -v, --verbose              Log diagnostic steps to stderr
 ```

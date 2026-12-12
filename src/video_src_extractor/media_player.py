@@ -12,7 +12,7 @@ from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
 import httpx
-from PyQt6.QtCore import QEvent, Qt, QUrl, pyqtSignal
+from PyQt6.QtCore import QEvent, QTimer, Qt, QUrl, pyqtSignal
 from PyQt6.QtGui import QKeyEvent, QMouseEvent
 from PyQt6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PyQt6.QtMultimediaWidgets import QVideoWidget
@@ -33,6 +33,15 @@ from PyQt6.QtWidgets import (
 )
 
 from .models import MediaFormat, MediaSource
+from .security import (
+    MAX_HLS_LINES,
+    MAX_MANIFEST_BYTES,
+    UnsafeUrlError,
+    is_http_url,
+    safe_sync_fetch_bytes,
+    safe_sync_open_stream,
+    validate_safe_url,
+)
 
 SEEK_STEP_MS = 10_000
 
@@ -245,7 +254,9 @@ def _parse_hls_media_playlist(
     next_byterange_offset = 0
     cumulative_ms = 0
 
-    for raw_line in playlist_text.splitlines():
+    for line_idx, raw_line in enumerate(playlist_text.splitlines()):
+        if line_idx >= MAX_HLS_LINES:
+            break
         line = raw_line.strip()
         if not line:
             continue
@@ -351,7 +362,9 @@ class HlsStreamSession:
                 variants: list[tuple[int, int, str, str | None]] = []
                 pending_stream_inf: str | None = None
 
-                for raw_line in text.splitlines():
+                for line_idx, raw_line in enumerate(text.splitlines()):
+                    if line_idx >= MAX_HLS_LINES:
+                        break
                     line = raw_line.strip()
                     if not line:
                         continue
@@ -396,8 +409,14 @@ class HlsStreamSession:
 class LocalMediaProxy:
     """Loopback-only HTTP proxy forwarding required headers and serving HLS slices."""
 
-    def __init__(self, timeout_seconds: float = 30.0) -> None:
+    def __init__(
+        self,
+        timeout_seconds: float = 30.0,
+        *,
+        allow_private_networks: bool = False,
+    ) -> None:
         self._timeout_seconds = timeout_seconds
+        self._allow_private_networks = allow_private_networks
         self._lock = threading.Lock()
         self._routes: dict[str, tuple[str, dict[str, str]]] = {}
         self._reverse_routes: dict[tuple[str, tuple[tuple[str, str], ...], str], str] = {}
@@ -405,30 +424,46 @@ class LocalMediaProxy:
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self._client: httpx.Client | None = None
+        self._bound_port: int | None = None
+        self._closing = False
 
     @property
     def base_url(self) -> str:
         """Return the active loopback base URL, starting the server if needed."""
         self._ensure_started()
-        assert self._server is not None
-        return f"http://127.0.0.1:{self._server.server_port}"
+        assert self._bound_port is not None
+        return f"http://127.0.0.1:{self._bound_port}"
 
     def _get_client(self) -> httpx.Client:
         self._ensure_started()
-        assert self._client is not None
-        return self._client
+        with self._lock:
+            if self._closing or self._client is None:
+                raise RuntimeError("LocalMediaProxy is closed")
+            return self._client
 
     def fetch_text(self, url: str, headers: dict[str, str] | None = None) -> tuple[str, str]:
-        """Fetch UTF-8 playlist text via the pooled HTTP client."""
-        resp = self._get_client().get(url, headers=dict(headers or {}))
-        resp.raise_for_status()
-        return resp.text, str(resp.url)
+        """Fetch UTF-8 playlist text via the pooled HTTP client with SSRF and size guards."""
+        resp = safe_sync_fetch_bytes(
+            self._get_client(),
+            url,
+            headers=dict(headers or {}),
+            allow_private_networks=self._allow_private_networks,
+            max_bytes=MAX_MANIFEST_BYTES,
+        )
+        if resp.exceeded_limit:
+            raise ValueError("Playlist exceeds maximum allowed size")
+        if resp.status_code >= 400:
+            raise RuntimeError(f"Upstream HTTP {resp.status_code}")
+        return resp.content.decode("utf-8", errors="replace"), resp.url
 
     def _ensure_started(self) -> None:
         with self._lock:
+            if self._closing:
+                raise RuntimeError("LocalMediaProxy is closed")
             if self._server is not None:
                 return
             proxy = self
+            bound_port_holder: dict[str, int | None] = {"port": None}
 
             class _ProxyHandler(BaseHTTPRequestHandler):
                 protocol_version = "HTTP/1.1"
@@ -442,7 +477,18 @@ class LocalMediaProxy:
                 def do_GET(self) -> None:  # noqa: N802
                     self._forward(send_body=True)
 
+                def _validate_host_header(self) -> bool:
+                    host_hdr = (self.headers.get("Host") or "").strip().lower()
+                    port = bound_port_holder["port"]
+                    if not port:
+                        return False
+                    return host_hdr in (f"127.0.0.1:{port}", f"localhost:{port}")
+
                 def _forward(self, *, send_body: bool) -> None:
+                    if not self._validate_host_header():
+                        self._send_error_body(403, b"Forbidden: invalid Host header")
+                        return
+
                     req_path = urlparse(self.path).path
 
                     if req_path.startswith("/hls/"):
@@ -468,13 +514,22 @@ class LocalMediaProxy:
                     try:
                         client = proxy._get_client()
                         if proxy._looks_like_hls(upstream_url):
-                            resp = client.get(upstream_url, headers=out_headers)
+                            resp = safe_sync_fetch_bytes(
+                                client,
+                                upstream_url,
+                                headers=out_headers,
+                                allow_private_networks=proxy._allow_private_networks,
+                                max_bytes=MAX_MANIFEST_BYTES,
+                            )
+                            if resp.exceeded_limit:
+                                self._send_error_body(502, b"Manifest exceeds maximum size")
+                                return
                             if resp.status_code >= 400:
                                 self._send_error_body(resp.status_code, resp.content)
                                 return
                             rewritten = proxy._rewrite_hls_playlist(
-                                resp.text,
-                                str(resp.url),
+                                resp.content.decode("utf-8", errors="replace"),
+                                resp.url,
                                 registered_headers,
                             ).encode("utf-8")
                             self._write_buffered_response(
@@ -486,10 +541,24 @@ class LocalMediaProxy:
                             return
 
                         method = "GET" if send_body else "HEAD"
-                        with client.stream(method, upstream_url, headers=out_headers) as resp:
+                        with safe_sync_open_stream(
+                            client,
+                            method,
+                            upstream_url,
+                            headers=out_headers,
+                            allow_private_networks=proxy._allow_private_networks,
+                        ) as resp:
                             ctype = resp.headers.get("Content-Type", "")
                             if send_body and "mpegurl" in ctype.lower():
-                                raw_text = resp.read().decode("utf-8", errors="replace")
+                                buf = bytearray()
+                                for chunk in resp.iter_bytes(65536):
+                                    if not chunk:
+                                        continue
+                                    if len(buf) + len(chunk) > MAX_MANIFEST_BYTES:
+                                        self._send_error_body(502, b"Manifest exceeds maximum size")
+                                        return
+                                    buf.extend(chunk)
+                                raw_text = bytes(buf).decode("utf-8", errors="replace")
                                 rewritten = proxy._rewrite_hls_playlist(
                                     raw_text,
                                     str(resp.url),
@@ -515,6 +584,11 @@ class LocalMediaProxy:
                                 for chunk in resp.iter_bytes(65536):
                                     if chunk:
                                         self.wfile.write(chunk)
+                    except UnsafeUrlError as exc:
+                        try:
+                            self._send_error_body(403, f"Blocked unsafe URL: {exc}".encode("utf-8"))
+                        except (BrokenPipeError, ConnectionResetError):
+                            return
                     except (BrokenPipeError, ConnectionResetError):
                         return
                     except Exception as exc:  # pragma: no cover - defensive error boundary
@@ -581,6 +655,11 @@ class LocalMediaProxy:
                             body_text.encode("utf-8"),
                             send_body=send_body,
                         )
+                    except UnsafeUrlError as exc:
+                        try:
+                            self._send_error_body(403, f"Blocked unsafe URL: {exc}".encode("utf-8"))
+                        except (BrokenPipeError, ConnectionResetError):
+                            return
                     except (BrokenPipeError, ConnectionResetError):
                         return
                     except Exception as exc:  # pragma: no cover - defensive error boundary
@@ -615,12 +694,14 @@ class LocalMediaProxy:
                         self.wfile.write(body)
 
             self._client = httpx.Client(
-                follow_redirects=True,
+                follow_redirects=False,
                 timeout=httpx.Timeout(connect=10.0, read=25.0, write=10.0, pool=10.0),
                 limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
             )
             self._server = ThreadingHTTPServer(("127.0.0.1", 0), _ProxyHandler)
             self._server.daemon_threads = True
+            self._bound_port = self._server.server_port
+            bound_port_holder["port"] = self._bound_port
             self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
             self._thread.start()
 
@@ -632,6 +713,13 @@ class LocalMediaProxy:
         with self._lock:
             return self._routes.get(token)
 
+    def reset_routes(self) -> None:
+        """Clear all registered media routes and HLS sessions without stopping the proxy."""
+        with self._lock:
+            self._routes.clear()
+            self._reverse_routes.clear()
+            self._hls_sessions.clear()
+
     def register(
         self,
         url: str,
@@ -640,11 +728,12 @@ class LocalMediaProxy:
         default_ext: str = "",
     ) -> str:
         """Register an upstream URL and headers and return its extension-preserving proxy URL."""
+        clean_url = validate_safe_url(url, allow_private_networks=self._allow_private_networks)
         self._ensure_started()
         header_dict = dict(headers or {})
-        suffix = Path(urlparse(url).path).suffix.lower()
+        suffix = Path(urlparse(clean_url).path).suffix.lower()
         ext = suffix if suffix in _ALLOWED_MEDIA_EXTS else default_ext
-        dedupe_key = (url, tuple(sorted(header_dict.items())), ext)
+        dedupe_key = (clean_url, tuple(sorted(header_dict.items())), ext)
 
         with self._lock:
             existing = self._reverse_routes.get(dedupe_key)
@@ -652,7 +741,7 @@ class LocalMediaProxy:
                 route_key = existing
             else:
                 route_key = f"{secrets.token_urlsafe(16)}{ext}"
-                self._routes[route_key] = (url, header_dict)
+                self._routes[route_key] = (clean_url, header_dict)
                 self._reverse_routes[dedupe_key] = route_key
         return f"{self.base_url}/media/{route_key}"
 
@@ -662,11 +751,12 @@ class LocalMediaProxy:
         headers: dict[str, str] | None = None,
     ) -> tuple[str, str]:
         """Register an HLS stream session and return (stream_id, initial_slice_url)."""
+        clean_url = validate_safe_url(url, allow_private_networks=self._allow_private_networks)
         self._ensure_started()
         stream_id = secrets.token_urlsafe(12)
         session = HlsStreamSession(
             stream_id=stream_id,
-            source_url=url,
+            source_url=clean_url,
             headers=dict(headers or {}),
         )
         with self._lock:
@@ -698,7 +788,9 @@ class LocalMediaProxy:
     ) -> str:
         lines: list[str] = []
         expect_playlist_uri = False
-        for raw_line in playlist_text.splitlines():
+        for line_idx, raw_line in enumerate(playlist_text.splitlines()):
+            if line_idx >= MAX_HLS_LINES:
+                break
             stripped = raw_line.strip()
             if not stripped:
                 lines.append(raw_line)
@@ -727,11 +819,13 @@ class LocalMediaProxy:
     def close(self) -> None:
         """Shut down the loopback proxy server, HTTP pool, and all registered routes."""
         with self._lock:
+            self._closing = True
             server = self._server
             client = self._client
             self._server = None
             self._thread = None
             self._client = None
+            self._bound_port = None
             self._routes.clear()
             self._reverse_routes.clear()
             self._hls_sessions.clear()
@@ -824,8 +918,14 @@ class _FullscreenPlayerWindow(QWidget):
 class MediaPlayerWidget(QWidget):
     """Integrated PyQt6 media player with Play/Pause, Stop, -10s/+10s, Mute, seek, volume, and Fullscreen."""
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        *,
+        allow_private_networks: bool = False,
+    ) -> None:
         super().__init__(parent)
+        self._allow_private_networks = allow_private_networks
         self.player = QMediaPlayer(self)
         self.audio_output = QAudioOutput(self)
         self.video_widget = QVideoWidget()
@@ -838,7 +938,7 @@ class MediaPlayerWidget(QWidget):
         self.audio_output.setVolume(0.8)
         self.audio_output.setMuted(False)
 
-        self._proxy = LocalMediaProxy()
+        self._proxy = LocalMediaProxy(allow_private_networks=allow_private_networks)
         self._sources: list[MediaSource] = []
         self._pending_source: MediaSource | None = None
         self._source_applied = False
@@ -1104,6 +1204,7 @@ class MediaPlayerWidget(QWidget):
         """Populate the detected source dropdown without starting network playback."""
         self.player.stop()
         self.player.setSource(QUrl())
+        self._proxy.reset_routes()
         self._sources = list(sources)
         self._source_applied = False
         self._clear_hls_state()
@@ -1170,27 +1271,38 @@ class MediaPlayerWidget(QWidget):
         auto_play: bool = False,
         is_hls: bool | None = None,
     ) -> None:
-        """Load a remote or local URL into QMediaPlayer, routing HLS/headered streams through LocalMediaProxy."""
+        """Load a validated http(s) URL into QMediaPlayer, routing HLS/headered streams through LocalMediaProxy."""
         self.player.stop()
         self._reset_timeline()
         self._clear_hls_state()
 
-        parsed = urlparse(url)
-        is_http = parsed.scheme.lower() in ("http", "https")
-        use_hls_proxy = is_http and (bool(is_hls) or LocalMediaProxy._looks_like_hls(url))
+        try:
+            if not is_http_url(url):
+                raise UnsafeUrlError(f"Unsupported URL scheme for remote playback: {url!r}")
+            clean_url = validate_safe_url(
+                url, allow_private_networks=self._allow_private_networks
+            )
+        except UnsafeUrlError as exc:
+            self._source_applied = False
+            self.video_stack.setCurrentIndex(0)
+            self.state_badge.setText("Blocked")
+            self.info_label.setText(f"Blocked unsafe media URL: {exc}")
+            return
+
+        use_hls_proxy = bool(is_hls) or LocalMediaProxy._looks_like_hls(clean_url)
 
         if use_hls_proxy:
-            stream_id, effective_url = self._proxy.register_hls_stream(url, headers)
+            stream_id, effective_url = self._proxy.register_hls_stream(clean_url, headers)
             self._active_hls_id = stream_id
         elif headers:
-            effective_url = self._proxy.register(url, headers)
+            effective_url = self._proxy.register(clean_url, headers)
         else:
-            effective_url = url
+            effective_url = clean_url
 
         self._source_applied = True
         self.video_stack.setCurrentIndex(1)
         self.player.setSource(QUrl(effective_url))
-        display = title or url
+        display = title or clean_url
         self.state_badge.setText("Loading" if auto_play else "Ready")
         self.info_label.setText(f"Source: {display}")
 
@@ -1287,6 +1399,10 @@ class MediaPlayerWidget(QWidget):
                     or self._hls_resume_after_seek
                 )
 
+                self._hls_seek_in_progress = False
+                self._hls_resume_after_seek = False
+                self.player.stop()
+
                 self._hls_offset_ms = slice_start_ms
                 self._hls_total_duration_ms = session.video_track.total_duration_ms
                 self._hls_seek_in_progress = True
@@ -1299,8 +1415,8 @@ class MediaPlayerWidget(QWidget):
                 self.elapsed_label.setText(format_time_ms(slice_start_ms))
                 self.duration_label.setText(format_time_ms(self._hls_total_duration_ms))
                 self.state_badge.setText("Buffering" if should_play else "Paused")
+                self._sync_play_pause_button(should_play)
 
-                self.player.stop()
                 self.player.setSource(QUrl(self._proxy.hls_slice_url(self._active_hls_id, seg_idx)))
                 if should_play:
                     self.player.play()
@@ -1349,6 +1465,7 @@ class MediaPlayerWidget(QWidget):
         self.exit_fullscreen()
         self.player.stop()
         self.player.setSource(QUrl())
+        self._proxy.reset_routes()
         self._sources.clear()
         self._pending_source = None
         self._source_applied = False
@@ -1465,6 +1582,14 @@ class MediaPlayerWidget(QWidget):
             else:
                 self.state_badge.setText("Idle")
 
+    def _resume_hls_after_seek(self) -> None:
+        if (
+            self._hls_resume_after_seek
+            and self._active_hls_id is not None
+            and self.player.playbackState() != QMediaPlayer.PlaybackState.PlayingState
+        ):
+            self.player.play()
+
     def _on_media_status_changed(self, status: QMediaPlayer.MediaStatus) -> None:
         if status == QMediaPlayer.MediaStatus.LoadingMedia:
             self.state_badge.setText("Loading")
@@ -1482,7 +1607,7 @@ class MediaPlayerWidget(QWidget):
                 self._hls_resume_after_seek
                 and self.player.playbackState() != QMediaPlayer.PlaybackState.PlayingState
             ):
-                self.player.play()
+                QTimer.singleShot(0, self._resume_hls_after_seek)
             if self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
                 self.state_badge.setText("Playing")
 

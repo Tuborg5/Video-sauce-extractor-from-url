@@ -65,6 +65,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Skip external HTTP probing for header/size verification.",
     )
     parser.add_argument(
+        "--allow-private-networks",
+        action="store_true",
+        help="Allow scanning localhost/private network addresses (disabled by default for SSRF protection).",
+    )
+    parser.add_argument(
+        "--no-block-ads",
+        action="store_true",
+        help="Disable route-level blocking of ad networks, trackers, and non-essential assets.",
+    )
+    parser.add_argument(
         "-o",
         "--output",
         type=Path,
@@ -113,6 +123,8 @@ def main(argv: list[str] | None = None) -> int:
         interaction_wait_seconds=args.wait,
         headless=not args.headful,
         verify_urls=not args.no_verify,
+        allow_private_networks=args.allow_private_networks,
+        block_ads=not args.no_block_ads,
     )
 
     if args.interactive:
