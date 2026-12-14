@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import sys
@@ -12,9 +13,10 @@ from urllib.parse import urlparse
 if getattr(sys, "frozen", False):
     os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", "0")
 
-from PyQt6.QtCore import QPointF, QRect, QSize, Qt, QThread, QTimer, pyqtSignal
+from PyQt6.QtCore import QPointF, QRect, QSize, Qt, QThread, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import (
     QColor,
+    QDesktopServices,
     QFont,
     QLinearGradient,
     QPainter,
@@ -43,6 +45,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ._version import __version__
 from .extractor import ExtractionConfig, extract_media
 from .formatter import _build_download_commands, format_json_report, format_markdown_report
 from .library import LibraryItem
@@ -55,6 +58,14 @@ from .ui_widgets import (
     make_brand_badge_pixmap,
     make_divider,
     make_nav_icon,
+)
+from .updater import (
+    UpdateError,
+    UpdateInfo,
+    check_for_updates,
+    download_and_verify_update,
+    is_windows_frozen_app,
+    launch_windows_self_update,
 )
 
 THUMBNAIL_WIDTH = 300
@@ -768,6 +779,52 @@ class ExtractionWorker(QThread):
             self.failed.emit(str(exc))
 
 
+class UpdateCheckWorker(QThread):
+    """Background worker checking GitHub Releases for a newer version."""
+
+    completed = pyqtSignal(object)
+    failed = pyqtSignal(str)
+
+    def __init__(self, current_version: str = __version__, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._current_version = current_version
+
+    def run(self) -> None:
+        try:
+            info = check_for_updates(current_version=self._current_version)
+            self.completed.emit(info)
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
+class UpdateDownloadWorker(QThread):
+    """Background worker downloading and verifying a Windows release archive."""
+
+    progress = pyqtSignal(int, int)
+    completed = pyqtSignal(object)
+    failed = pyqtSignal(str)
+
+    def __init__(self, info: UpdateInfo, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._info = info
+        self._cancelled = False
+
+    def request_cancel(self) -> None:
+        """Signal cooperative cancellation to the update download loop."""
+        self._cancelled = True
+
+    def run(self) -> None:
+        try:
+            zip_path = download_and_verify_update(
+                self._info,
+                progress_cb=lambda done, total: self.progress.emit(done, total),
+                cancel_check=lambda: self._cancelled,
+            )
+            self.completed.emit(zip_path)
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
 class MainWindow(QMainWindow):
     """Main desktop window for video-src-extractor."""
 
@@ -782,6 +839,7 @@ class MainWindow(QMainWindow):
         *,
         allow_private_networks: bool = False,
         library_db_path: Path | None = None,
+        check_updates_on_startup: bool | None = None,
     ) -> None:
         super().__init__()
         self._allow_private_networks = allow_private_networks
@@ -791,6 +849,10 @@ class MainWindow(QMainWindow):
         self.setStyleSheet(DARK_GREEN_STYLESHEET)
 
         self._worker: ExtractionWorker | None = None
+        self._update_check_worker: UpdateCheckWorker | None = None
+        self._update_download_worker: UpdateDownloadWorker | None = None
+        self._update_check_silent: bool = False
+        self._latest_update_info: UpdateInfo | None = None
         self._current_result: ExtractionResult | None = None
         self._player_return_page: int = self.PAGE_LIBRARY
 
@@ -858,6 +920,13 @@ class MainWindow(QMainWindow):
         self.settings_tab_btn.clicked.connect(lambda: self._switch_page(self.PAGE_SETTINGS))
 
         side_layout.addStretch(1)
+
+        self.update_available_btn = QPushButton("Update Available")
+        self.update_available_btn.setObjectName("nowPlayingBtn")
+        self.update_available_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.update_available_btn.setVisible(False)
+        self.update_available_btn.clicked.connect(lambda: self._switch_page(self.PAGE_SETTINGS))
+        side_layout.addWidget(self.update_available_btn)
 
         self.now_playing_btn = QPushButton("Now Playing")
         self.now_playing_btn.setIcon(make_nav_icon("play", "#6EE7B7"))
@@ -1226,6 +1295,62 @@ class MainWindow(QMainWindow):
         ):
             ext_set_layout.addWidget(cb)
         settings_layout.addWidget(ext_settings_card)
+
+        # Card 4: Updates Settings
+        upd_settings_card = QFrame()
+        upd_settings_card.setObjectName("card")
+        upd_settings_card.setMaximumWidth(780)
+        upd_set_layout = QVBoxLayout(upd_settings_card)
+        upd_set_layout.setContentsMargins(16, 14, 16, 14)
+        upd_set_layout.setSpacing(10)
+
+        upd_set_hdr = QLabel("UPDATES")
+        upd_set_hdr.setObjectName("eyebrow")
+        upd_set_layout.addWidget(upd_set_hdr)
+        upd_set_sub = QLabel("Check GitHub Releases for new Windows builds and install updates")
+        upd_set_sub.setObjectName("previewMeta")
+        upd_set_layout.addWidget(upd_set_sub)
+        upd_set_layout.addWidget(make_divider())
+
+        self.version_label = QLabel(f"Current version: v{__version__}")
+        self.version_label.setObjectName("previewSummary")
+        upd_set_layout.addWidget(self.version_label)
+
+        self.auto_update_checkbox = ModernCheckBox("Check for updates automatically on startup")
+        self.auto_update_checkbox.setChecked(self._load_auto_update_setting())
+        self.auto_update_checkbox.toggled.connect(self._on_auto_update_toggled)
+        upd_set_layout.addWidget(self.auto_update_checkbox)
+
+        self.update_status_label = QLabel("Click 'Check for Updates' to check GitHub Releases.")
+        self.update_status_label.setObjectName("previewMeta")
+        self.update_status_label.setWordWrap(True)
+        upd_set_layout.addWidget(self.update_status_label)
+
+        self.update_progress_bar = QProgressBar()
+        self.update_progress_bar.setObjectName("scanProgress")
+        self.update_progress_bar.setTextVisible(False)
+        self.update_progress_bar.setFixedHeight(4)
+        self.update_progress_bar.setVisible(False)
+        upd_set_layout.addWidget(self.update_progress_bar)
+
+        upd_btn_row = QHBoxLayout()
+        upd_btn_row.setSpacing(8)
+        self.check_updates_btn = QPushButton("Check for Updates")
+        self.check_updates_btn.setObjectName("smallBtn")
+        self.check_updates_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.check_updates_btn.clicked.connect(lambda: self.start_update_check(silent=False))
+        upd_btn_row.addWidget(self.check_updates_btn)
+
+        self.install_update_btn = QPushButton("Download & Install Update")
+        self.install_update_btn.setObjectName("smallPrimaryBtn")
+        self.install_update_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.install_update_btn.setVisible(False)
+        self.install_update_btn.clicked.connect(self.install_available_update)
+        upd_btn_row.addWidget(self.install_update_btn)
+        upd_btn_row.addStretch(1)
+        upd_set_layout.addLayout(upd_btn_row)
+        settings_layout.addWidget(upd_settings_card)
+
         settings_layout.addStretch(1)
 
         settings_scroll.setWidget(settings_container)
@@ -1269,6 +1394,146 @@ class MainWindow(QMainWindow):
         self._render_empty_sources("Paste a URL above and click Extract to inspect video sources.")
         self._refresh_settings_summary()
         self._switch_page(self.PAGE_LIBRARY)
+
+        should_auto_check = (
+            check_updates_on_startup
+            if check_updates_on_startup is not None
+            else (is_windows_frozen_app() and self.auto_update_checkbox.isChecked())
+        )
+        if should_auto_check:
+            QTimer.singleShot(800, lambda: self.start_update_check(silent=True))
+
+    @property
+    def _settings_file_path(self) -> Path:
+        return self.media_library.store.db_path.parent / "settings.json"
+
+    def _load_auto_update_setting(self) -> bool:
+        try:
+            if self._settings_file_path.is_file():
+                data = json.loads(self._settings_file_path.read_text(encoding="utf-8"))
+                if isinstance(data, dict) and "auto_check_updates" in data:
+                    return bool(data["auto_check_updates"])
+        except (OSError, json.JSONDecodeError, ValueError):
+            pass
+        return True
+
+    def _on_auto_update_toggled(self, enabled: bool) -> None:
+        try:
+            payload: dict[str, object] = {}
+            if self._settings_file_path.is_file():
+                existing = json.loads(self._settings_file_path.read_text(encoding="utf-8"))
+                if isinstance(existing, dict):
+                    payload.update(existing)
+            payload["auto_check_updates"] = bool(enabled)
+            self._settings_file_path.parent.mkdir(parents=True, exist_ok=True)
+            self._settings_file_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        except (OSError, json.JSONDecodeError, ValueError):
+            pass
+
+    def start_update_check(self, *, silent: bool = False) -> None:
+        """Check GitHub Releases in a background thread for a newer app version."""
+        if (
+            self._update_check_worker is not None and self._update_check_worker.isRunning()
+        ) or (
+            self._update_download_worker is not None and self._update_download_worker.isRunning()
+        ):
+            return
+
+        self._update_check_silent = silent
+        self.check_updates_btn.setEnabled(False)
+        if not silent:
+            self.update_status_label.setText("Checking GitHub Releases for updates...")
+
+        self._update_check_worker = UpdateCheckWorker(current_version=__version__, parent=self)
+        self._update_check_worker.completed.connect(self._on_update_check_completed)
+        self._update_check_worker.failed.connect(self._on_update_check_failed)
+        self._update_check_worker.start()
+
+    def _on_update_check_completed(self, info: UpdateInfo) -> None:
+        self._latest_update_info = info
+        self.check_updates_btn.setEnabled(True)
+
+        if info.is_update_available:
+            self.update_available_btn.setText(f"Update v{info.latest_version}")
+            self.update_available_btn.setVisible(True)
+            self.update_status_label.setText(
+                f"Update available: v{info.latest_version} (current v{info.current_version})."
+            )
+            if is_windows_frozen_app() and info.download_url and info.checksum_url:
+                self.install_update_btn.setText("Download & Install Update")
+            else:
+                self.install_update_btn.setText("Open Release Page")
+            self.install_update_btn.setVisible(True)
+        else:
+            self.update_available_btn.setVisible(False)
+            self.install_update_btn.setVisible(False)
+            self.update_status_label.setText(
+                f"You are up to date (v{info.current_version})."
+            )
+
+    def _on_update_check_failed(self, err_msg: str) -> None:
+        self.check_updates_btn.setEnabled(True)
+        if not self._update_check_silent:
+            self.update_status_label.setText(f"Update check failed: {err_msg}")
+
+    def install_available_update(self) -> None:
+        """Download and apply the update on frozen Windows, or open the release page."""
+        info = self._latest_update_info
+        if info is None or not info.is_update_available:
+            return
+
+        if not (is_windows_frozen_app() and info.download_url and info.checksum_url):
+            QDesktopServices.openUrl(QUrl(info.release_url))
+            return
+
+        if self._update_download_worker is not None and self._update_download_worker.isRunning():
+            return
+
+        self.check_updates_btn.setEnabled(False)
+        self.install_update_btn.setEnabled(False)
+        self.update_progress_bar.setRange(0, 0)
+        self.update_progress_bar.setVisible(True)
+        self.update_status_label.setText(f"Downloading v{info.latest_version}...")
+
+        self._update_download_worker = UpdateDownloadWorker(info, parent=self)
+        self._update_download_worker.progress.connect(self._on_update_download_progress)
+        self._update_download_worker.completed.connect(self._on_update_downloaded)
+        self._update_download_worker.failed.connect(self._on_update_download_failed)
+        self._update_download_worker.start()
+
+    def _on_update_download_progress(self, downloaded: int, total: int) -> None:
+        if total > 0:
+            self.update_progress_bar.setRange(0, total)
+            self.update_progress_bar.setValue(downloaded)
+            pct = int(round((downloaded / total) * 100))
+            mb_done = downloaded / (1024 * 1024)
+            mb_total = total / (1024 * 1024)
+            self.update_status_label.setText(
+                f"Downloading update... {pct}% ({mb_done:.1f} / {mb_total:.1f} MB)"
+            )
+
+    def _on_update_downloaded(self, zip_path: Path) -> None:
+        self.update_progress_bar.setVisible(False)
+        self.update_status_label.setText("Verified SHA-256. Restarting to apply update...")
+        try:
+            launch_windows_self_update(zip_path)
+        except UpdateError as exc:
+            self.check_updates_btn.setEnabled(True)
+            self.install_update_btn.setEnabled(True)
+            self.update_status_label.setText(f"Could not start updater: {exc}")
+            return
+
+        self.media_player.cleanup()
+        self.media_library.cleanup()
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
+
+    def _on_update_download_failed(self, err_msg: str) -> None:
+        self.update_progress_bar.setVisible(False)
+        self.check_updates_btn.setEnabled(True)
+        self.install_update_btn.setEnabled(True)
+        self.update_status_label.setText(f"Update failed: {err_msg}")
 
     def _set_status_pill(self, label: str) -> None:
         bg, fg, border = _STATUS_PILL_STYLES.get(label, ("#132A21", "#D1E7DC", "#224738"))
@@ -1569,6 +1834,11 @@ class MainWindow(QMainWindow):
         self.media_library.cleanup()
         if self._worker is not None and self._worker.isRunning():
             self._worker.wait(5000)
+        if self._update_check_worker is not None and self._update_check_worker.isRunning():
+            self._update_check_worker.wait(3000)
+        if self._update_download_worker is not None and self._update_download_worker.isRunning():
+            self._update_download_worker.request_cancel()
+            self._update_download_worker.wait(5000)
         super().closeEvent(event)
 
 
