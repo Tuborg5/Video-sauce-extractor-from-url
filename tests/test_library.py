@@ -313,9 +313,9 @@ def test_mainwindow_library_tab_play_resume_and_autowatch(qapp, tmp_path: Path):
     win = MainWindow(library_db_path=db_path)
     win.show()
     try:
-        win._switch_tab(3)
+        # Start page is directly Media Library
         qapp.processEvents()
-        assert win.stack.currentIndex() == 3
+        assert win.main_stack.currentIndex() == MainWindow.PAGE_LIBRARY
         assert win.library_tab_btn.isChecked() is True
 
         win.media_library.add_folder(media_dir, auto_scan=True)
@@ -335,9 +335,9 @@ def test_mainwindow_library_tab_play_resume_and_autowatch(qapp, tmp_path: Path):
         cards[0].play_btn.click()
         qapp.processEvents()
 
-        # Switched to Media Player tab and loaded movie resuming near 5s
-        assert win.stack.currentIndex() == 1
-        assert win.player_tab_btn.isChecked() is True
+        # Switched to full-width Media Player and loaded movie resuming near 5s
+        assert win.main_stack.currentIndex() == MainWindow.PAGE_PLAYER
+        assert win.now_playing_btn.isVisible() is True
         assert _wait_until(
             qapp,
             lambda: (
@@ -345,6 +345,17 @@ def test_mainwindow_library_tab_play_resume_and_autowatch(qapp, tmp_path: Path):
                 and win.media_player.current_position_ms() >= 4_500
             ),
             timeout_s=8.0,
+        )
+
+        # Back button pauses playback and returns to Media Library
+        win.player_back_btn.click()
+        qapp.processEvents()
+        assert win.main_stack.currentIndex() == MainWindow.PAGE_LIBRARY
+        assert win.library_tab_btn.isChecked() is True
+        assert _wait_until(
+            qapp,
+            lambda: win.media_player.player.playbackState() == QMediaPlayer.PlaybackState.PausedState,
+            timeout_s=4.0,
         )
 
         # Simulate EndOfMedia -> auto-marks movie as watched in library store

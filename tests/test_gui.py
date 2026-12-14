@@ -40,31 +40,65 @@ def _count_source_cards(win: MainWindow) -> int:
     return count
 
 
-def test_gui_defaults_and_config_mapping(qapp):
-    win = MainWindow(initial_url="https://example.com/demo")
+def test_gui_defaults_and_config_mapping(qapp, tmp_path):
+    win = MainWindow(
+        initial_url="https://example.com/demo",
+        library_db_path=tmp_path / "defaults_lib.sqlite3",
+    )
+    assert win.main_stack.currentIndex() == MainWindow.PAGE_LIBRARY
+    assert [btn.text() for btn in win.nav_buttons] == [
+        "Media Library",
+        "Source Extractor",
+        "Settings",
+    ]
+    assert win.library_tab_btn.isChecked() is True
+    assert win.extractor_tab_btn.isChecked() is False
+    assert win.settings_tab_btn.isChecked() is False
+    assert win.now_playing_btn.isVisible() is False
+
+    # Sidebar navigation switches between Media Library, Source Extractor, Settings
+    win.extractor_tab_btn.click()
+    assert win.main_stack.currentIndex() == MainWindow.PAGE_EXTRACTOR
+    assert win.extractor_tab_btn.isChecked() is True
+
+    win.settings_tab_btn.click()
+    assert win.main_stack.currentIndex() == MainWindow.PAGE_SETTINGS
+    assert win.settings_tab_btn.isChecked() is True
+
+    win.library_tab_btn.click()
+    assert win.main_stack.currentIndex() == MainWindow.PAGE_LIBRARY
+    assert win.library_tab_btn.isChecked() is True
+
     assert win.url_input.text() == "https://example.com/demo"
     assert win.verify_checkbox.isChecked() is True
     assert win.headful_checkbox.isChecked() is False
     assert win.extended_wait_checkbox.isChecked() is True
     assert win.thumbnail_checkbox.isChecked() is True
+    assert win.strict_js_checkbox.isChecked() is False
     assert win.json_checkbox.isChecked() is False
+    assert win.fs_hide_delay_spin.value() == 5
 
     cfg = win.build_config()
     assert cfg.verify_urls is True
     assert cfg.headless is True
     assert cfg.interaction_wait_seconds == 5.0
     assert cfg.capture_thumbnail is True
+    assert cfg.strict_js_isolation is False
 
     win.verify_checkbox.setChecked(False)
     win.headful_checkbox.setChecked(True)
     win.extended_wait_checkbox.setChecked(False)
     win.thumbnail_checkbox.setChecked(False)
+    win.strict_js_checkbox.setChecked(True)
+    win.fs_hide_delay_spin.setValue(8)
 
     cfg2 = win.build_config()
     assert cfg2.verify_urls is False
     assert cfg2.headless is False
     assert cfg2.interaction_wait_seconds == 2.5
     assert cfg2.capture_thumbnail is False
+    assert cfg2.strict_js_isolation is True
+    assert win.media_player._fullscreen_hide_delay_ms == 8_000
     win.close()
 
 
@@ -80,8 +114,9 @@ def test_gui_dark_green_theme(qapp):
 
 
 def test_gui_apply_results_all_statuses_and_json_toggle(qapp, sample_png_bytes, tmp_path):
-    win = MainWindow()
+    win = MainWindow(library_db_path=tmp_path / "gui_lib.sqlite3")
     win.show()
+    win.extractor_tab_btn.click()
     qapp.processEvents()
 
     # Save idle screenshot in temp dir
@@ -137,16 +172,21 @@ def test_gui_apply_results_all_statuses_and_json_toggle(qapp, sample_png_bytes, 
     first_card.copy_btn.click()
     assert QApplication.clipboard().text() == "https://cdn.example.com/streams/master.m3u8?token=sig_999"
 
-    # Test Play button on second SourceCard switches to Media Player tab and loads source
+    # Test Play button on second SourceCard switches to full-width Media Player and loads source
     second_card = win.sources_list_layout.itemAt(1).widget()
     assert isinstance(second_card, SourceCard)
     second_card.play_btn.click()
     qapp.processEvents()
-    assert win.stack.currentIndex() == 1
-    assert win.player_tab_btn.isChecked() is True
+    assert win.main_stack.currentIndex() == MainWindow.PAGE_PLAYER
+    assert win.now_playing_btn.isVisible() is True
     assert win.media_player.source_combo.currentIndex() == 1
     assert "backup.mp4" in win.media_player.info_label.text() or "Direct MP4" in win.media_player.info_label.text()
     win.media_player.stop()
+
+    # Back button returns to Source Extractor
+    win.player_back_btn.click()
+    qapp.processEvents()
+    assert win.main_stack.currentIndex() == MainWindow.PAGE_EXTRACTOR
 
     # Toggle JSON Output checkbox and inspect Full Report text
     assert "### Extraction Summary" in win.report_view.toPlainText()
@@ -174,7 +214,8 @@ def test_gui_apply_results_all_statuses_and_json_toggle(qapp, sample_png_bytes, 
     assert win.thumbnail_preview.has_image is False
     assert win.copy_report_btn.isEnabled() is False
     assert win.preview_play_btn.isEnabled() is False
-    assert win.stack.currentIndex() == 0
+    assert win.extractor_stack.currentIndex() == 0
+    assert win.now_playing_btn.isVisible() is False
     assert win.media_player.state_badge.text() == "Idle"
     assert win.media_player.source_combo.isEnabled() is False
     win.close()

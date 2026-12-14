@@ -1347,6 +1347,13 @@ class MediaPlayerWidget(QWidget):
         """Toggle between docked and fullscreen player mode."""
         self.set_fullscreen(not self.is_fullscreen())
 
+    def set_fullscreen_hide_delay_ms(self, delay_ms: int) -> None:
+        """Update the fullscreen controls inactivity timeout in milliseconds."""
+        self._fullscreen_hide_delay_ms = max(500, int(delay_ms))
+        self._fullscreen_controls_timer.setInterval(self._fullscreen_hide_delay_ms)
+        if self.is_fullscreen() and self._fullscreen_controls_timer.isActive():
+            self._fullscreen_controls_timer.start(self._fullscreen_hide_delay_ms)
+
     def _sync_fullscreen_button(self, active: bool) -> None:
         self.fullscreen_btn.blockSignals(True)
         self.fullscreen_btn.setChecked(active)
