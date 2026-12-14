@@ -15,12 +15,17 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QKeyEvent
+from PyQt6.QtCore import QEvent, QPointF, Qt
+from PyQt6.QtGui import QCursor, QKeyEvent, QMouseEvent
 from PyQt6.QtMultimedia import QMediaPlayer
 from PyQt6.QtWidgets import QApplication
 
-from video_src_extractor.media_player import LocalMediaProxy, MediaPlayerWidget, format_time_ms
+from video_src_extractor.media_player import (
+    FULLSCREEN_CONTROLS_HIDE_DELAY_MS,
+    LocalMediaProxy,
+    MediaPlayerWidget,
+    format_time_ms,
+)
 from video_src_extractor.models import MediaFormat, MediaSource
 
 
@@ -401,3 +406,122 @@ def test_local_media_proxy_headers_range_and_hls_rewriting(fixture_server):
         assert seg_lines[0].startswith(f"{proxy.base_url}/media/") and seg_lines[0].endswith(".ts")
     finally:
         proxy.close()
+
+
+def test_fullscreen_controls_autohide_and_activity_restore(qapp):
+    assert FULLSCREEN_CONTROLS_HIDE_DELAY_MS == 5_000
+
+    default_player = MediaPlayerWidget()
+    try:
+        assert default_player._fullscreen_controls_timer.interval() == 5_000
+    finally:
+        default_player.cleanup()
+        default_player.close()
+
+    player_widget = MediaPlayerWidget(fullscreen_hide_delay_ms=120)
+    player_widget.show()
+    qapp.processEvents()
+    try:
+        # Docked mode: controls stay visible and timer is inactive
+        assert player_widget.is_fullscreen() is False
+        assert player_widget.controls_container.isVisible() is True
+        assert player_widget._fullscreen_controls_timer.isActive() is False
+        time.sleep(0.18)
+        qapp.processEvents()
+        assert player_widget.controls_container.isVisible() is True
+
+        # Enter fullscreen: controls start visible and hide after inactivity timeout
+        player_widget.enter_fullscreen()
+        qapp.processEvents()
+        fs_win = player_widget._fullscreen_window
+        assert fs_win is not None
+        assert player_widget.is_fullscreen() is True
+        assert player_widget.controls_container.isVisible() is True
+        assert player_widget._fullscreen_controls_timer.isActive() is True
+        assert player_widget.player_surface_layout.contentsMargins().left() == 12
+
+        assert _wait_until(
+            qapp,
+            lambda: not player_widget.controls_container.isVisible(),
+            timeout_s=1.5,
+        )
+        assert player_widget.player_surface_layout.contentsMargins().left() == 0
+        assert fs_win.cursor().shape() == Qt.CursorShape.BlankCursor
+        assert player_widget.video_widget.cursor().shape() == Qt.CursorShape.BlankCursor
+
+        # Unchanged pointer global position should not wake hidden controls
+        same_pos = player_widget._last_fs_mouse_global_pos or QCursor.pos()
+        stationary_move = QMouseEvent(
+            QEvent.Type.MouseMove,
+            QPointF(10, 10),
+            QPointF(same_pos),
+            Qt.MouseButton.NoButton,
+            Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        QApplication.sendEvent(player_widget.video_widget, stationary_move)
+        qapp.processEvents()
+        assert player_widget.controls_container.isVisible() is False
+
+        # Moving mouse to a new global position re-shows controls & cursor and restarts timer
+        new_global = QPointF(same_pos.x() + 25, same_pos.y() + 15)
+        active_move = QMouseEvent(
+            QEvent.Type.MouseMove,
+            QPointF(35, 25),
+            new_global,
+            Qt.MouseButton.NoButton,
+            Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        QApplication.sendEvent(player_widget.video_widget, active_move)
+        qapp.processEvents()
+        assert player_widget.controls_container.isVisible() is True
+        assert player_widget.player_surface_layout.contentsMargins().left() == 12
+        assert fs_win.cursor().shape() != Qt.CursorShape.BlankCursor
+        assert player_widget.video_widget.cursor().shape() != Qt.CursorShape.BlankCursor
+        assert player_widget._fullscreen_controls_timer.isActive() is True
+
+        # Hides again after another inactivity interval
+        assert _wait_until(
+            qapp,
+            lambda: not player_widget.controls_container.isVisible(),
+            timeout_s=1.5,
+        )
+
+        # Keyboard interaction wakes hidden controls and restarts timer
+        right_evt = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Right, Qt.KeyboardModifier.NoModifier)
+        fs_win.keyPressEvent(right_evt)
+        qapp.processEvents()
+        assert player_widget.controls_container.isVisible() is True
+        assert player_widget._fullscreen_controls_timer.isActive() is True
+
+        # Active slider drag keeps controls visible past timeout until released
+        player_widget.seek_slider.setSliderDown(True)
+        time.sleep(0.2)
+        qapp.processEvents()
+        assert player_widget.controls_container.isVisible() is True
+        player_widget.seek_slider.setSliderDown(False)
+
+        assert _wait_until(
+            qapp,
+            lambda: not player_widget.controls_container.isVisible(),
+            timeout_s=1.5,
+        )
+
+        # Exiting fullscreen while controls are hidden restores controls, margins, and cursor
+        esc_evt = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier)
+        fs_win.keyPressEvent(esc_evt)
+        qapp.processEvents()
+        assert player_widget.is_fullscreen() is False
+        assert player_widget._fullscreen_controls_timer.isActive() is False
+        assert player_widget.controls_container.isVisible() is True
+        assert player_widget.player_surface_layout.contentsMargins().left() == 0
+        assert player_widget.video_widget.cursor().shape() != Qt.CursorShape.BlankCursor
+        host_handle = player_widget.window().windowHandle()
+        if host_handle is not None:
+            for win in qapp.allWindows():
+                if player_widget._is_descendant_window(win, host_handle):
+                    assert win.cursor().shape() != Qt.CursorShape.BlankCursor
+    finally:
+        player_widget.cleanup()
+        player_widget.close()

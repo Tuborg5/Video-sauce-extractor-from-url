@@ -45,6 +45,8 @@ from PyQt6.QtWidgets import (
 
 from .extractor import ExtractionConfig, extract_media
 from .formatter import _build_download_commands, format_json_report, format_markdown_report
+from .library import LibraryItem
+from .library_widget import MediaLibraryWidget
 from .media_player import MediaPlayerWidget
 from .models import ExtractionResult, ExtractionStatus, MediaSource
 from .security import is_safe_image_bytes
@@ -317,12 +319,57 @@ QProgressBar#scanProgress::chunk {
     background-color: #22C55E;
     border-radius: 2px;
 }
-QScrollArea#sourcesScroll {
+QScrollArea#sourcesScroll, QScrollArea#libraryScroll {
     background-color: transparent;
     border: none;
 }
-QWidget#sourcesContainer {
+QWidget#sourcesContainer, QWidget#libraryContainer {
     background-color: transparent;
+}
+QFrame#libraryCard, QFrame#libraryGroupCard {
+    background-color: #0A1712;
+    border: 1px solid #173126;
+    border-radius: 10px;
+}
+QFrame#libraryCard:hover, QFrame#libraryGroupCard:hover {
+    background-color: #0F221A;
+    border: 1px solid #22C55E;
+}
+QLabel#librarySectionTitle {
+    color: #6F9986;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.8px;
+}
+QLineEdit#librarySearch {
+    background-color: #081410;
+    color: #ECFDF5;
+    border: 1px solid #1F3E31;
+    border-radius: 8px;
+    padding: 6px 10px;
+    font-size: 12px;
+    selection-background-color: #15803D;
+}
+QLineEdit#librarySearch:focus {
+    border: 1px solid #22C55E;
+}
+QComboBox#libraryCombo {
+    background-color: #081410;
+    color: #ECFDF5;
+    border: 1px solid #1F3E31;
+    border-radius: 8px;
+    padding: 5px 10px;
+    font-size: 11px;
+}
+QComboBox#libraryCombo:focus {
+    border: 1px solid #22C55E;
+}
+QComboBox#libraryCombo QAbstractItemView {
+    background-color: #081410;
+    color: #ECFDF5;
+    border: 1px solid #1F3E31;
+    selection-background-color: #15803D;
+    selection-color: #FFFFFF;
 }
 QPlainTextEdit#reportView {
     background-color: #081410;
@@ -678,6 +725,7 @@ class MainWindow(QMainWindow):
         initial_url: str | None = None,
         *,
         allow_private_networks: bool = False,
+        library_db_path: Path | None = None,
     ) -> None:
         super().__init__()
         self._allow_private_networks = allow_private_networks
@@ -852,13 +900,20 @@ class MainWindow(QMainWindow):
         self.report_tab_btn.setCheckable(True)
         self.report_tab_btn.setCursor(Qt.CursorShape.PointingHandCursor)
 
+        self.library_tab_btn = QPushButton("Media Library")
+        self.library_tab_btn.setObjectName("tabBtn")
+        self.library_tab_btn.setCheckable(True)
+        self.library_tab_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+
         self.sources_tab_btn.clicked.connect(lambda: self._switch_tab(0))
         self.player_tab_btn.clicked.connect(lambda: self._switch_tab(1))
         self.report_tab_btn.clicked.connect(lambda: self._switch_tab(2))
+        self.library_tab_btn.clicked.connect(lambda: self._switch_tab(3))
 
         tab_bar.addWidget(self.sources_tab_btn)
         tab_bar.addWidget(self.player_tab_btn)
         tab_bar.addWidget(self.report_tab_btn)
+        tab_bar.addWidget(self.library_tab_btn)
         tab_bar.addStretch(1)
 
         self.copy_report_btn = QPushButton("Copy Report")
@@ -904,6 +959,14 @@ class MainWindow(QMainWindow):
         self.report_view.setPlaceholderText("Extraction report will appear here...")
         self.stack.addWidget(self.report_view)
 
+        # Page 3: Offline Local Media Library
+        self.media_library = MediaLibraryWidget(db_path=library_db_path)
+        self.media_library.play_requested.connect(self._play_library_item)
+        self.media_player.local_playback_progress.connect(
+            self.media_library.record_playback_progress
+        )
+        self.stack.addWidget(self.media_library)
+
         results_layout.addWidget(self.stack, stretch=1)
         content_row.addWidget(results_card, stretch=1)
         outer.addLayout(content_row, stretch=1)
@@ -923,6 +986,7 @@ class MainWindow(QMainWindow):
         self.sources_tab_btn.setChecked(index == 0)
         self.player_tab_btn.setChecked(index == 1)
         self.report_tab_btn.setChecked(index == 2)
+        self.library_tab_btn.setChecked(index == 3)
 
     def build_config(self) -> ExtractionConfig:
         """Build an ExtractionConfig from the current checkbox states."""
@@ -1047,6 +1111,15 @@ class MainWindow(QMainWindow):
         self._switch_tab(1)
         self.media_player.load_source(source, auto_play=True)
 
+    def _play_library_item(self, item: LibraryItem, start_ms: int = 0) -> None:
+        self._switch_tab(1)
+        self.media_player.load_local_file(
+            item.file_path,
+            auto_play=True,
+            start_position_ms=start_ms,
+            title=item.title,
+        )
+
     def _play_primary_source(self) -> None:
         if self._current_result and self._current_result.sources:
             self._play_source(self._current_result.sources[0])
@@ -1165,6 +1238,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:  # noqa: N802
         self.media_player.cleanup()
+        self.media_library.cleanup()
         if self._worker is not None and self._worker.isRunning():
             self._worker.wait(5000)
         super().closeEvent(event)
