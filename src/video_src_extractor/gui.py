@@ -25,7 +25,6 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import (
     QApplication,
-    QCheckBox,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -51,6 +50,12 @@ from .library_widget import MediaLibraryWidget
 from .media_player import MediaPlayerWidget
 from .models import ExtractionResult, ExtractionStatus, MediaSource
 from .security import is_safe_image_bytes
+from .ui_widgets import (
+    ModernCheckBox,
+    make_brand_badge_pixmap,
+    make_divider,
+    make_nav_icon,
+)
 
 THUMBNAIL_WIDTH = 300
 THUMBNAIL_HEIGHT = 169
@@ -74,6 +79,9 @@ QFrame#sourceCard {
     border: 1px solid #173126;
     border-radius: 10px;
 }
+QFrame#sourceCard:hover {
+    border-color: #254E3E;
+}
 QFrame#troubleshootCard {
     background-color: #0F241C;
     border: 1px solid #214637;
@@ -85,7 +93,7 @@ QFrame#videoFrame {
     border-radius: 10px;
 }
 QWidget#videoPlaceholder {
-    background-color: #050E0A;
+    background-color: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #0B1B14, stop:1 #050E0A);
     color: #6F9986;
     border-radius: 8px;
 }
@@ -370,12 +378,57 @@ QSpinBox#settingsSpin {
     color: #ECFDF5;
     border: 1px solid #1F3E31;
     border-radius: 8px;
-    padding: 5px 10px;
+    padding: 5px 8px;
     font-size: 12px;
-    min-width: 82px;
+    font-weight: 600;
+    min-width: 58px;
 }
 QSpinBox#settingsSpin:focus {
     border: 1px solid #22C55E;
+}
+QPushButton#stepperBtn {
+    background-color: #132A21;
+    color: #ECFDF5;
+    border: 1px solid #224738;
+    border-radius: 7px;
+    font-size: 14px;
+    font-weight: 700;
+    min-width: 28px;
+    max-width: 28px;
+    min-height: 28px;
+    max-height: 28px;
+    padding: 0px;
+}
+QPushButton#stepperBtn:hover {
+    background-color: #1B3B2E;
+    border-color: #22C55E;
+}
+QFrame#libraryToolbar {
+    background-color: #091510;
+    border: 1px solid #162E24;
+    border-radius: 10px;
+}
+QLabel#libraryCountPill {
+    background-color: #10241C;
+    color: #8DB5A2;
+    border: 1px solid #1C3A2D;
+    border-radius: 8px;
+    padding: 4px 10px;
+    font-size: 11px;
+    font-weight: 600;
+}
+QPushButton#watchedActiveBtn {
+    background-color: #064E3B;
+    color: #6EE7B7;
+    border: 1px solid #10B981;
+    border-radius: 7px;
+    padding: 5px 10px;
+    font-size: 11px;
+    font-weight: 600;
+}
+QPushButton#watchedActiveBtn:hover {
+    background-color: #065F46;
+    color: #ECFDF5;
 }
 QFrame#libraryCard, QFrame#libraryGroupCard {
     background-color: #0A1712;
@@ -411,6 +464,9 @@ QComboBox#libraryCombo {
     border-radius: 8px;
     padding: 5px 10px;
     font-size: 11px;
+}
+QComboBox#libraryCombo:hover {
+    border-color: #285744;
 }
 QComboBox#libraryCombo:focus {
     border: 1px solid #22C55E;
@@ -457,68 +513,6 @@ _STATUS_PILL_STYLES: dict[str, tuple[str, str, str]] = {
     ExtractionStatus.FAILED_DRM_PROTECTED.value: ("#450A18", "#FDA4AF", "#E11D48"),
     ExtractionStatus.NO_VIDEO_FOUND.value: ("#132A21", "#B7D4C5", "#2E5443"),
 }
-
-
-class ModernCheckBox(QCheckBox):
-    """Styled vector checkbox with crisp rounded box, checkmark, and clean hover state."""
-
-    _BOX_SIZE = 18
-    _SPACING = 8
-
-    def __init__(self, text: str, parent: QWidget | None = None) -> None:
-        super().__init__(text, parent)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
-        font = self.font()
-        font.setPointSize(10)
-        self.setFont(font)
-
-    def sizeHint(self) -> QSize:
-        fm = self.fontMetrics()
-        text_w = fm.horizontalAdvance(self.text())
-        width = self._BOX_SIZE + self._SPACING + text_w + 8
-        height = max(24, fm.height() + 6)
-        return QSize(width, height)
-
-    def minimumSizeHint(self) -> QSize:
-        return self.sizeHint()
-
-    def hitButton(self, pos) -> bool:  # noqa: N802
-        return self.rect().contains(pos)
-
-    def paintEvent(self, event) -> None:  # noqa: N802, ARG002
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-
-        h = self.height()
-        box_y = (h - self._BOX_SIZE) // 2
-        box_rect = QRect(0, box_y, self._BOX_SIZE, self._BOX_SIZE)
-        hovered = self.underMouse()
-        checked = self.isChecked()
-
-        if checked:
-            fill = QColor("#22C55E") if hovered else QColor("#16A34A")
-            painter.setBrush(fill)
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.drawRoundedRect(box_rect, 5, 5)
-
-            pen = QPen(QColor("#FFFFFF"), 2.1, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
-            painter.setPen(pen)
-            check = QPainterPath()
-            check.moveTo(4.5, box_y + 9.3)
-            check.lineTo(7.8, box_y + 12.6)
-            check.lineTo(13.8, box_y + 5.8)
-            painter.drawPath(check)
-        else:
-            border_color = QColor("#22C55E") if hovered else QColor("#254A3B")
-            painter.setBrush(QColor("#081410"))
-            painter.setPen(QPen(border_color, 1.5))
-            painter.drawRoundedRect(box_rect.adjusted(1, 1, -1, -1), 5, 5)
-
-        text_color = QColor("#ECFDF5") if hovered or checked else QColor("#B7D4C5")
-        painter.setPen(text_color)
-        text_rect = QRect(self._BOX_SIZE + self._SPACING, 0, self.width() - (self._BOX_SIZE + self._SPACING), h)
-        painter.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.text())
 
 
 class ThumbnailPreview(QLabel):
@@ -617,6 +611,12 @@ class ThumbnailPreview(QLabel):
         clip.addRoundedRect(0, 0, THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT, 12, 12)
         painter.setClipPath(clip)
         painter.drawPixmap(0, 0, cropped)
+
+        scrim_top = THUMBNAIL_HEIGHT - 44
+        scrim = QLinearGradient(0, scrim_top, 0, THUMBNAIL_HEIGHT)
+        scrim.setColorAt(0.0, QColor(4, 11, 8, 0))
+        scrim.setColorAt(1.0, QColor(4, 11, 8, 175))
+        painter.fillRect(0, scrim_top, THUMBNAIL_WIDTH, 44, scrim)
 
         if badge_text:
             font = QFont(self.font())
@@ -810,21 +810,37 @@ class MainWindow(QMainWindow):
         side_layout.setContentsMargins(14, 16, 14, 14)
         side_layout.setSpacing(8)
 
+        brand_row = QHBoxLayout()
+        brand_row.setSpacing(10)
+        brand_badge = QLabel()
+        brand_badge.setFixedSize(32, 32)
+        brand_badge.setPixmap(make_brand_badge_pixmap(32))
+        brand_row.addWidget(brand_badge, alignment=Qt.AlignmentFlag.AlignVCenter)
+
+        brand_text = QVBoxLayout()
+        brand_text.setSpacing(1)
         brand_title = QLabel("Video Extractor")
-        brand_title.setObjectName("appTitle")
-        brand_subtitle = QLabel("Library & Source Tool")
-        brand_subtitle.setObjectName("appSubtitle")
-        side_layout.addWidget(brand_title)
-        side_layout.addWidget(brand_subtitle)
-        side_layout.addSpacing(12)
+        brand_title.setStyleSheet("color: #ECFDF5; font-size: 14px; font-weight: 700;")
+        brand_subtitle = QLabel("Media Library & Player")
+        brand_subtitle.setStyleSheet("color: #8DB5A2; font-size: 11px;")
+        brand_text.addWidget(brand_title)
+        brand_text.addWidget(brand_subtitle)
+        brand_row.addLayout(brand_text)
+        side_layout.addLayout(brand_row)
+        side_layout.addSpacing(4)
+        side_layout.addWidget(make_divider())
+        side_layout.addSpacing(4)
 
         nav_eyebrow = QLabel("NAVIGATION")
         nav_eyebrow.setObjectName("eyebrow")
         side_layout.addWidget(nav_eyebrow)
 
         self.library_tab_btn = QPushButton("Media Library")
+        self.library_tab_btn.setIcon(make_nav_icon("library", "#8DB5A2"))
         self.extractor_tab_btn = QPushButton("Source Extractor")
+        self.extractor_tab_btn.setIcon(make_nav_icon("extractor", "#8DB5A2"))
         self.settings_tab_btn = QPushButton("Settings")
+        self.settings_tab_btn.setIcon(make_nav_icon("settings", "#8DB5A2"))
         self.nav_buttons = [
             self.library_tab_btn,
             self.extractor_tab_btn,
@@ -832,6 +848,7 @@ class MainWindow(QMainWindow):
         ]
         for btn in self.nav_buttons:
             btn.setObjectName("navBtn")
+            btn.setIconSize(QSize(16, 16))
             btn.setCheckable(True)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             side_layout.addWidget(btn)
@@ -842,7 +859,9 @@ class MainWindow(QMainWindow):
 
         side_layout.addStretch(1)
 
-        self.now_playing_btn = QPushButton("▶ Now Playing")
+        self.now_playing_btn = QPushButton("Now Playing")
+        self.now_playing_btn.setIcon(make_nav_icon("play", "#6EE7B7"))
+        self.now_playing_btn.setIconSize(QSize(14, 14))
         self.now_playing_btn.setObjectName("nowPlayingBtn")
         self.now_playing_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.now_playing_btn.setVisible(False)
@@ -901,6 +920,13 @@ class MainWindow(QMainWindow):
         self.status_pill = QLabel("Ready")
         self._set_status_pill("Ready")
         ext_header.addWidget(self.status_pill, alignment=Qt.AlignmentFlag.AlignVCenter)
+
+        self.extractor_options_btn = QPushButton("Options")
+        self.extractor_options_btn.setObjectName("smallBtn")
+        self.extractor_options_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.extractor_options_btn.setToolTip("Open Source Extractor settings")
+        self.extractor_options_btn.clicked.connect(lambda: self._switch_page(self.PAGE_SETTINGS))
+        ext_header.addWidget(self.extractor_options_btn, alignment=Qt.AlignmentFlag.AlignVCenter)
         ext_layout.addLayout(ext_header)
 
         controls_card = QFrame()
@@ -946,7 +972,7 @@ class MainWindow(QMainWindow):
 
         preview_card = QFrame()
         preview_card.setObjectName("card")
-        preview_card.setFixedWidth(310)
+        preview_card.setFixedWidth(THUMBNAIL_WIDTH + 34)
         preview_layout = QVBoxLayout(preview_card)
         preview_layout.setContentsMargins(16, 14, 16, 16)
         preview_layout.setSpacing(10)
@@ -1070,6 +1096,7 @@ class MainWindow(QMainWindow):
         # Card 1: Media Library Settings
         lib_settings_card = QFrame()
         lib_settings_card.setObjectName("card")
+        lib_settings_card.setMaximumWidth(780)
         lib_set_layout = QVBoxLayout(lib_settings_card)
         lib_set_layout.setContentsMargins(16, 14, 16, 14)
         lib_set_layout.setSpacing(10)
@@ -1077,6 +1104,10 @@ class MainWindow(QMainWindow):
         lib_set_hdr = QLabel("MEDIA LIBRARY")
         lib_set_hdr.setObjectName("eyebrow")
         lib_set_layout.addWidget(lib_set_hdr)
+        lib_set_sub = QLabel("Manage local video folders and catalog database storage")
+        lib_set_sub.setObjectName("previewMeta")
+        lib_set_layout.addWidget(lib_set_sub)
+        lib_set_layout.addWidget(make_divider())
 
         self.settings_db_path_label = QLabel(f"Catalog database: {self.media_library.store.db_path}")
         self.settings_db_path_label.setObjectName("previewMeta")
@@ -1107,6 +1138,7 @@ class MainWindow(QMainWindow):
         # Card 2: Playback Settings
         pb_settings_card = QFrame()
         pb_settings_card.setObjectName("card")
+        pb_settings_card.setMaximumWidth(780)
         pb_set_layout = QVBoxLayout(pb_settings_card)
         pb_set_layout.setContentsMargins(16, 14, 16, 14)
         pb_set_layout.setSpacing(10)
@@ -1114,26 +1146,50 @@ class MainWindow(QMainWindow):
         pb_set_hdr = QLabel("PLAYBACK")
         pb_set_hdr.setObjectName("eyebrow")
         pb_set_layout.addWidget(pb_set_hdr)
+        pb_set_sub = QLabel("Adjust fullscreen overlay and player behavior")
+        pb_set_sub.setObjectName("previewMeta")
+        pb_set_layout.addWidget(pb_set_sub)
+        pb_set_layout.addWidget(make_divider())
 
         hide_delay_row = QHBoxLayout()
-        hide_delay_row.setSpacing(10)
+        hide_delay_row.setSpacing(8)
         hide_delay_lbl = QLabel("Fullscreen controls auto-hide delay")
         hide_delay_lbl.setObjectName("previewSummary")
         hide_delay_row.addWidget(hide_delay_lbl)
         hide_delay_row.addStretch(1)
 
+        self.fs_delay_minus_btn = QPushButton("−")
+        self.fs_delay_minus_btn.setObjectName("stepperBtn")
+        self.fs_delay_minus_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        hide_delay_row.addWidget(self.fs_delay_minus_btn)
+
         self.fs_hide_delay_spin = QSpinBox()
         self.fs_hide_delay_spin.setObjectName("settingsSpin")
+        self.fs_hide_delay_spin.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
+        self.fs_hide_delay_spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.fs_hide_delay_spin.setRange(1, 60)
         self.fs_hide_delay_spin.setSuffix(" s")
         self.fs_hide_delay_spin.setValue(5)
         hide_delay_row.addWidget(self.fs_hide_delay_spin)
+
+        self.fs_delay_plus_btn = QPushButton("+")
+        self.fs_delay_plus_btn.setObjectName("stepperBtn")
+        self.fs_delay_plus_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        hide_delay_row.addWidget(self.fs_delay_plus_btn)
+
+        self.fs_delay_minus_btn.clicked.connect(
+            lambda: self.fs_hide_delay_spin.setValue(self.fs_hide_delay_spin.value() - 1)
+        )
+        self.fs_delay_plus_btn.clicked.connect(
+            lambda: self.fs_hide_delay_spin.setValue(self.fs_hide_delay_spin.value() + 1)
+        )
         pb_set_layout.addLayout(hide_delay_row)
         settings_layout.addWidget(pb_settings_card)
 
         # Card 3: Source Extractor Settings
         ext_settings_card = QFrame()
         ext_settings_card.setObjectName("card")
+        ext_settings_card.setMaximumWidth(780)
         ext_set_layout = QVBoxLayout(ext_settings_card)
         ext_set_layout.setContentsMargins(16, 14, 16, 14)
         ext_set_layout.setSpacing(10)
@@ -1141,6 +1197,10 @@ class MainWindow(QMainWindow):
         ext_set_hdr = QLabel("SOURCE EXTRACTOR")
         ext_set_hdr.setObjectName("eyebrow")
         ext_set_layout.addWidget(ext_set_hdr)
+        ext_set_sub = QLabel("Configure Playwright browser inspection, verification, and report output")
+        ext_set_sub.setObjectName("previewMeta")
+        ext_set_layout.addWidget(ext_set_sub)
+        ext_set_layout.addWidget(make_divider())
 
         self.verify_checkbox = ModernCheckBox("Verify URLs & Headers")
         self.verify_checkbox.setChecked(True)

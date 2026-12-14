@@ -18,13 +18,13 @@ from PyQt6.QtGui import (
     QPolygonF,
 )
 from PyQt6.QtWidgets import (
-    QCheckBox,
     QComboBox,
     QFileDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QLayout,
     QLineEdit,
     QMenu,
     QProgressBar,
@@ -37,10 +37,12 @@ from PyQt6.QtWidgets import (
 
 from .library import LibraryItem, MediaLibraryStore, ScanSummary, format_file_size
 from .media_player import format_time_ms
+from .ui_widgets import ModernCheckBox
 
-CARD_POSTER_WIDTH = 224
-CARD_POSTER_HEIGHT = 126
-CARD_TOTAL_WIDTH = 244
+CARD_POSTER_WIDTH = 228
+CARD_POSTER_HEIGHT = 128
+CARD_TOTAL_WIDTH = 248
+CARD_TOTAL_HEIGHT = 234
 
 
 class LibraryScanWorker(QThread):
@@ -172,6 +174,13 @@ class LibraryPosterLabel(QLabel):
             painter.setPen(Qt.PenStyle.NoPen)
             painter.drawPolygon(triangle)
 
+        # Bottom gradient scrim so duration badges and progress bar remain readable
+        scrim_top = CARD_POSTER_HEIGHT - 40
+        scrim = QLinearGradient(0, scrim_top, 0, CARD_POSTER_HEIGHT)
+        scrim.setColorAt(0.0, QColor(4, 11, 8, 0))
+        scrim.setColorAt(1.0, QColor(4, 11, 8, 175))
+        painter.fillRect(0, scrim_top, CARD_POSTER_WIDTH, 40, scrim)
+
         def _draw_badge(text: str, x: int, y: int, *, bg: QColor, fg: QColor, border: QColor) -> int:
             font = QFont(self.font())
             font.setPointSize(8)
@@ -253,12 +262,12 @@ class LibraryItemCard(QFrame):
         super().__init__(parent)
         self.item = item
         self.setObjectName("libraryCard")
-        self.setFixedWidth(CARD_TOTAL_WIDTH)
+        self.setFixedSize(CARD_TOTAL_WIDTH, CARD_TOTAL_HEIGHT)
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 10, 10, 10)
-        layout.setSpacing(7)
+        layout.setSpacing(0)
 
         self.poster = LibraryPosterLabel()
         top_left = "Watched" if item.watched else item.episode_code
@@ -273,8 +282,10 @@ class LibraryItemCard(QFrame):
         )
         self.poster.clicked.connect(self._emit_default_play)
         layout.addWidget(self.poster)
+        layout.addSpacing(8)
 
         self.title_label = QLabel()
+        self.title_label.setFixedHeight(20)
         self.title_label.setStyleSheet("color: #ECFDF5; font-size: 12px; font-weight: 700;")
         fm = self.title_label.fontMetrics()
         elided_title = fm.elidedText(item.title, Qt.TextElideMode.ElideRight, CARD_POSTER_WIDTH)
@@ -286,6 +297,7 @@ class LibraryItemCard(QFrame):
             )
         self.title_label.setToolTip("\n".join(tooltip_lines))
         layout.addWidget(self.title_label)
+        layout.addSpacing(2)
 
         meta_parts: list[str] = []
         if item.year:
@@ -298,24 +310,29 @@ class LibraryItemCard(QFrame):
             meta_parts.append(format_file_size(item.file_size_bytes))
         meta_text = " • ".join(meta_parts) if meta_parts else "Local video"
         self.meta_label = QLabel(meta_text)
+        self.meta_label.setFixedHeight(16)
         self.meta_label.setStyleSheet("color: #8DB5A2; font-size: 10px;")
         self.meta_label.setText(
             self.meta_label.fontMetrics().elidedText(meta_text, Qt.TextElideMode.ElideRight, CARD_POSTER_WIDTH)
         )
         layout.addWidget(self.meta_label)
+        layout.addSpacing(10)
 
         btn_row = QHBoxLayout()
+        btn_row.setContentsMargins(0, 0, 0, 0)
         btn_row.setSpacing(6)
 
         play_label = f"Resume {format_time_ms(item.position_ms)}" if item.is_in_progress else "Play"
         self.play_btn = QPushButton(play_label)
         self.play_btn.setObjectName("smallPrimaryBtn")
+        self.play_btn.setFixedHeight(28)
         self.play_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.play_btn.clicked.connect(self._emit_default_play)
         btn_row.addWidget(self.play_btn, stretch=1)
 
-        self.watched_btn = QPushButton("Watched" if item.watched else "Mark Watched")
-        self.watched_btn.setObjectName("smallBtn")
+        self.watched_btn = QPushButton("✓ Watched" if item.watched else "Mark Seen")
+        self.watched_btn.setObjectName("watchedActiveBtn" if item.watched else "smallBtn")
+        self.watched_btn.setFixedHeight(28)
         self.watched_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.watched_btn.setToolTip(
             "Mark as unwatched" if item.watched else "Mark as watched"
@@ -366,13 +383,13 @@ class LibraryGroupCard(QFrame):
         self.group_name = group_name
         self.items = items
         self.setObjectName("libraryGroupCard")
-        self.setFixedWidth(CARD_TOTAL_WIDTH)
+        self.setFixedSize(CARD_TOTAL_WIDTH, CARD_TOTAL_HEIGHT)
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 10, 10, 10)
-        layout.setSpacing(7)
+        layout.setSpacing(0)
 
         cover_thumb = next((it.thumbnail_path for it in items if it.thumbnail_path), None)
         unwatched_count = sum(1 for it in items if not it.watched)
@@ -391,8 +408,10 @@ class LibraryGroupCard(QFrame):
         )
         self.poster.clicked.connect(lambda: self.opened.emit(self.group_name))
         layout.addWidget(self.poster)
+        layout.addSpacing(8)
 
         self.title_label = QLabel()
+        self.title_label.setFixedHeight(20)
         self.title_label.setStyleSheet("color: #ECFDF5; font-size: 12px; font-weight: 700;")
         elided = self.title_label.fontMetrics().elidedText(
             group_name, Qt.TextElideMode.ElideRight, CARD_POSTER_WIDTH
@@ -400,6 +419,7 @@ class LibraryGroupCard(QFrame):
         self.title_label.setText(elided)
         self.title_label.setToolTip(group_name)
         layout.addWidget(self.title_label)
+        layout.addSpacing(2)
 
         sub_parts = [count_badge]
         if unwatched_count > 0:
@@ -407,11 +427,14 @@ class LibraryGroupCard(QFrame):
         else:
             sub_parts.append("All watched")
         self.meta_label = QLabel(" • ".join(sub_parts))
+        self.meta_label.setFixedHeight(16)
         self.meta_label.setStyleSheet("color: #8DB5A2; font-size: 10px;")
         layout.addWidget(self.meta_label)
+        layout.addSpacing(10)
 
         self.open_btn = QPushButton("Open Collection")
         self.open_btn.setObjectName("smallBtn")
+        self.open_btn.setFixedHeight(28)
         self.open_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.open_btn.clicked.connect(lambda: self.opened.emit(self.group_name))
         layout.addWidget(self.open_btn)
@@ -448,10 +471,17 @@ class MediaLibraryWidget(QWidget):
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(0, 4, 0, 0)
+        root.setContentsMargins(0, 2, 0, 0)
         root.setSpacing(10)
 
-        # Folder management toolbar
+        # Recessed 2-row library toolbar & filter bar
+        toolbar = QFrame()
+        toolbar.setObjectName("libraryToolbar")
+        tb_layout = QVBoxLayout(toolbar)
+        tb_layout.setContentsMargins(12, 10, 12, 10)
+        tb_layout.setSpacing(8)
+
+        # Folder management row
         folder_row = QHBoxLayout()
         folder_row.setSpacing(8)
 
@@ -469,7 +499,7 @@ class MediaLibraryWidget(QWidget):
 
         self.folder_combo = QComboBox()
         self.folder_combo.setObjectName("libraryCombo")
-        self.folder_combo.setMinimumWidth(180)
+        self.folder_combo.setMinimumWidth(140)
         self.folder_combo.currentIndexChanged.connect(self._on_folder_combo_changed)
         folder_row.addWidget(self.folder_combo, stretch=1)
 
@@ -481,30 +511,26 @@ class MediaLibraryWidget(QWidget):
         folder_row.addWidget(self.remove_folder_btn)
 
         self.status_label = QLabel("0 items")
-        self.status_label.setObjectName("playerInfo")
+        self.status_label.setObjectName("libraryCountPill")
         folder_row.addWidget(self.status_label)
-        root.addLayout(folder_row)
+        tb_layout.addLayout(folder_row)
 
-        self.scan_progress = QProgressBar()
-        self.scan_progress.setObjectName("scanProgress")
-        self.scan_progress.setTextVisible(False)
-        self.scan_progress.setFixedHeight(4)
-        self.scan_progress.setVisible(False)
-        root.addWidget(self.scan_progress)
-
-        # Search, filter, sort, and grouping bar
+        # Search, filter, sort, and grouping row
         filter_row = QHBoxLayout()
         filter_row.setSpacing(8)
 
         self.search_input = QLineEdit()
         self.search_input.setObjectName("librarySearch")
         self.search_input.setPlaceholderText("Search movies, shows, codecs...")
+        self.search_input.setMinimumWidth(140)
         self.search_input.setClearButtonEnabled(True)
         self.search_input.textChanged.connect(self.refresh_view)
         filter_row.addWidget(self.search_input, stretch=1)
 
         self.watched_combo = QComboBox()
         self.watched_combo.setObjectName("libraryCombo")
+        self.watched_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self.watched_combo.setMinimumWidth(104)
         self.watched_combo.addItem("All Status", "all")
         self.watched_combo.addItem("Unwatched", "unwatched")
         self.watched_combo.addItem("In Progress", "in_progress")
@@ -514,6 +540,8 @@ class MediaLibraryWidget(QWidget):
 
         self.resolution_combo = QComboBox()
         self.resolution_combo.setObjectName("libraryCombo")
+        self.resolution_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self.resolution_combo.setMinimumWidth(108)
         for label, val in (
             ("All Quality", "all"),
             ("4K", "4K"),
@@ -527,6 +555,8 @@ class MediaLibraryWidget(QWidget):
 
         self.sort_combo = QComboBox()
         self.sort_combo.setObjectName("libraryCombo")
+        self.sort_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self.sort_combo.setMinimumWidth(120)
         for label, val in (
             ("Title (A-Z)", "title"),
             ("Date Added", "date_added"),
@@ -539,13 +569,20 @@ class MediaLibraryWidget(QWidget):
         self.sort_combo.currentIndexChanged.connect(self.refresh_view)
         filter_row.addWidget(self.sort_combo)
 
-        self.group_checkbox = QCheckBox("Group Shows / Folders")
+        self.group_checkbox = ModernCheckBox("Group")
         self.group_checkbox.setChecked(True)
-        self.group_checkbox.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.group_checkbox.setStyleSheet("color: #B7D4C5; font-size: 11px; font-weight: 600;")
+        self.group_checkbox.setToolTip("Group TV shows and subfolders")
         self.group_checkbox.toggled.connect(self._on_group_toggled)
         filter_row.addWidget(self.group_checkbox)
-        root.addLayout(filter_row)
+        tb_layout.addLayout(filter_row)
+        root.addWidget(toolbar)
+
+        self.scan_progress = QProgressBar()
+        self.scan_progress.setObjectName("scanProgress")
+        self.scan_progress.setTextVisible(False)
+        self.scan_progress.setFixedHeight(4)
+        self.scan_progress.setVisible(False)
+        root.addWidget(self.scan_progress)
 
         # Group drill-down bar
         self.group_bar = QFrame()
@@ -573,9 +610,14 @@ class MediaLibraryWidget(QWidget):
         self.library_scroll.setWidgetResizable(True)
         self.library_container = QWidget()
         self.library_container.setObjectName("libraryContainer")
+        self.library_container.setSizePolicy(
+            QSizePolicy.Policy.Preferred,
+            QSizePolicy.Policy.MinimumExpanding,
+        )
         self.library_layout = QVBoxLayout(self.library_container)
-        self.library_layout.setContentsMargins(0, 4, 4, 4)
-        self.library_layout.setSpacing(14)
+        self.library_layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
+        self.library_layout.setContentsMargins(0, 4, 8, 8)
+        self.library_layout.setSpacing(16)
         self.library_scroll.setWidget(self.library_container)
         root.addWidget(self.library_scroll, stretch=1)
 
@@ -719,7 +761,7 @@ class MediaLibraryWidget(QWidget):
         vp_w = self.library_scroll.viewport().width()
         if vp_w <= 0:
             vp_w = max(self.width(), 600)
-        return max(1, vp_w // (CARD_TOTAL_WIDTH + 10))
+        return max(1, (vp_w - 8) // (CARD_TOTAL_WIDTH + 12))
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
@@ -743,10 +785,11 @@ class MediaLibraryWidget(QWidget):
 
         grid_host = QWidget()
         grid_host.setObjectName("libraryContainer")
+        grid_host.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         grid = QGridLayout(grid_host)
         grid.setContentsMargins(0, 0, 0, 0)
-        grid.setHorizontalSpacing(10)
-        grid.setVerticalSpacing(10)
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(12)
         grid.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
 
         for idx, card in enumerate(cards):
