@@ -19,6 +19,22 @@ jobs:
         with:
           python-version: "3.13"
 
+      - name: Sync version from release tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $ver = "${{ github.ref_name }}" -replace '^[vV]', ''
+          if ([string]::IsNullOrWhiteSpace($ver)) {
+            throw "Could not parse version from tag ${{ github.ref_name }}"
+          }
+          $verFile = "src/video_src_extractor/_version.py"
+          $verText = (Get-Content -Raw $verFile) -replace '__version__\s*=\s*"[^"]*"', "__version__ = `"$ver`""
+          [System.IO.File]::WriteAllText((Resolve-Path $verFile), $verText, [System.Text.UTF8Encoding]::new($false))
+
+          $tomlFile = "pyproject.toml"
+          $tomlText = (Get-Content -Raw $tomlFile) -replace '(?m)^version\s*=\s*"[^"]*"', "version = `"$ver`""
+          [System.IO.File]::WriteAllText((Resolve-Path $tomlFile), $tomlText, [System.Text.UTF8Encoding]::new($false))
+
       - name: Install package & PyInstaller
         run: |
           python -m pip install --upgrade pip
@@ -44,13 +60,25 @@ jobs:
         shell: pwsh
         run: Compress-Archive -Path dist\VideoSourceExtractor\* -DestinationPath VideoSourceExtractor-windows.zip
 
+      - name: Generate SHA-256 checksum
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash -Path "VideoSourceExtractor-windows.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+          $line = "$hash  VideoSourceExtractor-windows.zip`n"
+          $outPath = Join-Path (Get-Location) "VideoSourceExtractor-windows.zip.sha256"
+          [System.IO.File]::WriteAllText($outPath, $line, [System.Text.UTF8Encoding]::new($false))
+
       - uses: actions/upload-artifact@v4
         with:
           name: VideoSourceExtractor-windows
-          path: VideoSourceExtractor-windows.zip
+          path: |
+            VideoSourceExtractor-windows.zip
+            VideoSourceExtractor-windows.zip.sha256
 
       - name: Attach to GitHub Release on tag
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: VideoSourceExtractor-windows.zip
+          files: |
+            VideoSourceExtractor-windows.zip
+            VideoSourceExtractor-windows.zip.sha256
