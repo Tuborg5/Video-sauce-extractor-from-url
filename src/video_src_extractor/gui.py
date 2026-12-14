@@ -25,7 +25,6 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import (
     QApplication,
-    QCheckBox,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -38,6 +37,7 @@ from PyQt6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QSpinBox,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -45,9 +45,17 @@ from PyQt6.QtWidgets import (
 
 from .extractor import ExtractionConfig, extract_media
 from .formatter import _build_download_commands, format_json_report, format_markdown_report
+from .library import LibraryItem
+from .library_widget import MediaLibraryWidget
 from .media_player import MediaPlayerWidget
 from .models import ExtractionResult, ExtractionStatus, MediaSource
 from .security import is_safe_image_bytes
+from .ui_widgets import (
+    ModernCheckBox,
+    make_brand_badge_pixmap,
+    make_divider,
+    make_nav_icon,
+)
 
 THUMBNAIL_WIDTH = 300
 THUMBNAIL_HEIGHT = 169
@@ -71,6 +79,9 @@ QFrame#sourceCard {
     border: 1px solid #173126;
     border-radius: 10px;
 }
+QFrame#sourceCard:hover {
+    border-color: #254E3E;
+}
 QFrame#troubleshootCard {
     background-color: #0F241C;
     border: 1px solid #214637;
@@ -82,7 +93,7 @@ QFrame#videoFrame {
     border-radius: 10px;
 }
 QWidget#videoPlaceholder {
-    background-color: #050E0A;
+    background-color: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #0B1B14, stop:1 #050E0A);
     color: #6F9986;
     border-radius: 8px;
 }
@@ -317,12 +328,155 @@ QProgressBar#scanProgress::chunk {
     background-color: #22C55E;
     border-radius: 2px;
 }
-QScrollArea#sourcesScroll {
+QScrollArea#sourcesScroll, QScrollArea#libraryScroll, QScrollArea#settingsScroll {
     background-color: transparent;
     border: none;
 }
-QWidget#sourcesContainer {
+QWidget#sourcesContainer, QWidget#libraryContainer, QWidget#settingsContainer {
     background-color: transparent;
+}
+QFrame#sidebar {
+    background-color: #0A1712;
+    border: 1px solid #173126;
+    border-radius: 14px;
+}
+QPushButton#navBtn {
+    background-color: transparent;
+    color: #8DB5A2;
+    border: 1px solid transparent;
+    border-radius: 9px;
+    padding: 10px 14px;
+    text-align: left;
+    font-size: 13px;
+    font-weight: 600;
+}
+QPushButton#navBtn:hover {
+    background-color: #132A21;
+    color: #ECFDF5;
+}
+QPushButton#navBtn:checked {
+    background-color: #163327;
+    color: #ECFDF5;
+    border: 1px solid #22C55E;
+}
+QPushButton#nowPlayingBtn {
+    background-color: #0E3A2A;
+    color: #6EE7B7;
+    border: 1px solid #10B981;
+    border-radius: 9px;
+    padding: 9px 12px;
+    text-align: left;
+    font-size: 12px;
+    font-weight: 600;
+}
+QPushButton#nowPlayingBtn:hover {
+    background-color: #164E38;
+    color: #ECFDF5;
+}
+QSpinBox#settingsSpin {
+    background-color: #081410;
+    color: #ECFDF5;
+    border: 1px solid #1F3E31;
+    border-radius: 8px;
+    padding: 5px 8px;
+    font-size: 12px;
+    font-weight: 600;
+    min-width: 58px;
+}
+QSpinBox#settingsSpin:focus {
+    border: 1px solid #22C55E;
+}
+QPushButton#stepperBtn {
+    background-color: #132A21;
+    color: #ECFDF5;
+    border: 1px solid #224738;
+    border-radius: 7px;
+    font-size: 14px;
+    font-weight: 700;
+    min-width: 28px;
+    max-width: 28px;
+    min-height: 28px;
+    max-height: 28px;
+    padding: 0px;
+}
+QPushButton#stepperBtn:hover {
+    background-color: #1B3B2E;
+    border-color: #22C55E;
+}
+QFrame#libraryToolbar {
+    background-color: #091510;
+    border: 1px solid #162E24;
+    border-radius: 10px;
+}
+QLabel#libraryCountPill {
+    background-color: #10241C;
+    color: #8DB5A2;
+    border: 1px solid #1C3A2D;
+    border-radius: 8px;
+    padding: 4px 10px;
+    font-size: 11px;
+    font-weight: 600;
+}
+QPushButton#watchedActiveBtn {
+    background-color: #064E3B;
+    color: #6EE7B7;
+    border: 1px solid #10B981;
+    border-radius: 7px;
+    padding: 5px 10px;
+    font-size: 11px;
+    font-weight: 600;
+}
+QPushButton#watchedActiveBtn:hover {
+    background-color: #065F46;
+    color: #ECFDF5;
+}
+QFrame#libraryCard, QFrame#libraryGroupCard {
+    background-color: #0A1712;
+    border: 1px solid #173126;
+    border-radius: 10px;
+}
+QFrame#libraryCard:hover, QFrame#libraryGroupCard:hover {
+    background-color: #0F221A;
+    border: 1px solid #22C55E;
+}
+QLabel#librarySectionTitle {
+    color: #6F9986;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.8px;
+}
+QLineEdit#librarySearch {
+    background-color: #081410;
+    color: #ECFDF5;
+    border: 1px solid #1F3E31;
+    border-radius: 8px;
+    padding: 6px 10px;
+    font-size: 12px;
+    selection-background-color: #15803D;
+}
+QLineEdit#librarySearch:focus {
+    border: 1px solid #22C55E;
+}
+QComboBox#libraryCombo {
+    background-color: #081410;
+    color: #ECFDF5;
+    border: 1px solid #1F3E31;
+    border-radius: 8px;
+    padding: 5px 10px;
+    font-size: 11px;
+}
+QComboBox#libraryCombo:hover {
+    border-color: #285744;
+}
+QComboBox#libraryCombo:focus {
+    border: 1px solid #22C55E;
+}
+QComboBox#libraryCombo QAbstractItemView {
+    background-color: #081410;
+    color: #ECFDF5;
+    border: 1px solid #1F3E31;
+    selection-background-color: #15803D;
+    selection-color: #FFFFFF;
 }
 QPlainTextEdit#reportView {
     background-color: #081410;
@@ -359,68 +513,6 @@ _STATUS_PILL_STYLES: dict[str, tuple[str, str, str]] = {
     ExtractionStatus.FAILED_DRM_PROTECTED.value: ("#450A18", "#FDA4AF", "#E11D48"),
     ExtractionStatus.NO_VIDEO_FOUND.value: ("#132A21", "#B7D4C5", "#2E5443"),
 }
-
-
-class ModernCheckBox(QCheckBox):
-    """Styled vector checkbox with crisp rounded box, checkmark, and clean hover state."""
-
-    _BOX_SIZE = 18
-    _SPACING = 8
-
-    def __init__(self, text: str, parent: QWidget | None = None) -> None:
-        super().__init__(text, parent)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
-        font = self.font()
-        font.setPointSize(10)
-        self.setFont(font)
-
-    def sizeHint(self) -> QSize:
-        fm = self.fontMetrics()
-        text_w = fm.horizontalAdvance(self.text())
-        width = self._BOX_SIZE + self._SPACING + text_w + 8
-        height = max(24, fm.height() + 6)
-        return QSize(width, height)
-
-    def minimumSizeHint(self) -> QSize:
-        return self.sizeHint()
-
-    def hitButton(self, pos) -> bool:  # noqa: N802
-        return self.rect().contains(pos)
-
-    def paintEvent(self, event) -> None:  # noqa: N802, ARG002
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-
-        h = self.height()
-        box_y = (h - self._BOX_SIZE) // 2
-        box_rect = QRect(0, box_y, self._BOX_SIZE, self._BOX_SIZE)
-        hovered = self.underMouse()
-        checked = self.isChecked()
-
-        if checked:
-            fill = QColor("#22C55E") if hovered else QColor("#16A34A")
-            painter.setBrush(fill)
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.drawRoundedRect(box_rect, 5, 5)
-
-            pen = QPen(QColor("#FFFFFF"), 2.1, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
-            painter.setPen(pen)
-            check = QPainterPath()
-            check.moveTo(4.5, box_y + 9.3)
-            check.lineTo(7.8, box_y + 12.6)
-            check.lineTo(13.8, box_y + 5.8)
-            painter.drawPath(check)
-        else:
-            border_color = QColor("#22C55E") if hovered else QColor("#254A3B")
-            painter.setBrush(QColor("#081410"))
-            painter.setPen(QPen(border_color, 1.5))
-            painter.drawRoundedRect(box_rect.adjusted(1, 1, -1, -1), 5, 5)
-
-        text_color = QColor("#ECFDF5") if hovered or checked else QColor("#B7D4C5")
-        painter.setPen(text_color)
-        text_rect = QRect(self._BOX_SIZE + self._SPACING, 0, self.width() - (self._BOX_SIZE + self._SPACING), h)
-        painter.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.text())
 
 
 class ThumbnailPreview(QLabel):
@@ -519,6 +611,12 @@ class ThumbnailPreview(QLabel):
         clip.addRoundedRect(0, 0, THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT, 12, 12)
         painter.setClipPath(clip)
         painter.drawPixmap(0, 0, cropped)
+
+        scrim_top = THUMBNAIL_HEIGHT - 44
+        scrim = QLinearGradient(0, scrim_top, 0, THUMBNAIL_HEIGHT)
+        scrim.setColorAt(0.0, QColor(4, 11, 8, 0))
+        scrim.setColorAt(1.0, QColor(4, 11, 8, 175))
+        painter.fillRect(0, scrim_top, THUMBNAIL_WIDTH, 44, scrim)
 
         if badge_text:
             font = QFont(self.font())
@@ -673,55 +771,169 @@ class ExtractionWorker(QThread):
 class MainWindow(QMainWindow):
     """Main desktop window for video-src-extractor."""
 
+    PAGE_LIBRARY = 0
+    PAGE_EXTRACTOR = 1
+    PAGE_SETTINGS = 2
+    PAGE_PLAYER = 3
+
     def __init__(
         self,
         initial_url: str | None = None,
         *,
         allow_private_networks: bool = False,
+        library_db_path: Path | None = None,
     ) -> None:
         super().__init__()
         self._allow_private_networks = allow_private_networks
         self.setWindowTitle("Video Source Extractor")
-        self.resize(1040, 720)
-        self.setMinimumSize(860, 600)
+        self.resize(1120, 740)
+        self.setMinimumSize(900, 620)
         self.setStyleSheet(DARK_GREEN_STYLESHEET)
 
         self._worker: ExtractionWorker | None = None
         self._current_result: ExtractionResult | None = None
+        self._player_return_page: int = self.PAGE_LIBRARY
 
         root = QWidget()
         root.setObjectName("centralRoot")
         self.setCentralWidget(root)
 
-        outer = QVBoxLayout(root)
-        outer.setContentsMargins(20, 18, 20, 18)
+        outer = QHBoxLayout(root)
+        outer.setContentsMargins(14, 14, 14, 14)
         outer.setSpacing(14)
 
-        # Header
-        header = QHBoxLayout()
-        header.setSpacing(12)
-        title_box = QVBoxLayout()
-        title_box.setSpacing(2)
-        title_lbl = QLabel("Video Source Extractor")
-        title_lbl.setObjectName("appTitle")
-        subtitle_lbl = QLabel("Inspect webpages, capture video streams & play media")
-        subtitle_lbl.setObjectName("appSubtitle")
-        title_box.addWidget(title_lbl)
-        title_box.addWidget(subtitle_lbl)
-        header.addLayout(title_box)
-        header.addStretch(1)
+        # Left navigation sidebar
+        self.sidebar = QFrame()
+        self.sidebar.setObjectName("sidebar")
+        self.sidebar.setFixedWidth(212)
+        side_layout = QVBoxLayout(self.sidebar)
+        side_layout.setContentsMargins(14, 16, 14, 14)
+        side_layout.setSpacing(8)
+
+        brand_row = QHBoxLayout()
+        brand_row.setSpacing(10)
+        brand_badge = QLabel()
+        brand_badge.setFixedSize(32, 32)
+        brand_badge.setPixmap(make_brand_badge_pixmap(32))
+        brand_row.addWidget(brand_badge, alignment=Qt.AlignmentFlag.AlignVCenter)
+
+        brand_text = QVBoxLayout()
+        brand_text.setSpacing(1)
+        brand_title = QLabel("Video Extractor")
+        brand_title.setStyleSheet("color: #ECFDF5; font-size: 14px; font-weight: 700;")
+        brand_subtitle = QLabel("Media Library & Player")
+        brand_subtitle.setStyleSheet("color: #8DB5A2; font-size: 11px;")
+        brand_text.addWidget(brand_title)
+        brand_text.addWidget(brand_subtitle)
+        brand_row.addLayout(brand_text)
+        side_layout.addLayout(brand_row)
+        side_layout.addSpacing(4)
+        side_layout.addWidget(make_divider())
+        side_layout.addSpacing(4)
+
+        nav_eyebrow = QLabel("NAVIGATION")
+        nav_eyebrow.setObjectName("eyebrow")
+        side_layout.addWidget(nav_eyebrow)
+
+        self.library_tab_btn = QPushButton("Media Library")
+        self.library_tab_btn.setIcon(make_nav_icon("library", "#8DB5A2"))
+        self.extractor_tab_btn = QPushButton("Source Extractor")
+        self.extractor_tab_btn.setIcon(make_nav_icon("extractor", "#8DB5A2"))
+        self.settings_tab_btn = QPushButton("Settings")
+        self.settings_tab_btn.setIcon(make_nav_icon("settings", "#8DB5A2"))
+        self.nav_buttons = [
+            self.library_tab_btn,
+            self.extractor_tab_btn,
+            self.settings_tab_btn,
+        ]
+        for btn in self.nav_buttons:
+            btn.setObjectName("navBtn")
+            btn.setIconSize(QSize(16, 16))
+            btn.setCheckable(True)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            side_layout.addWidget(btn)
+
+        self.library_tab_btn.clicked.connect(lambda: self._switch_page(self.PAGE_LIBRARY))
+        self.extractor_tab_btn.clicked.connect(lambda: self._switch_page(self.PAGE_EXTRACTOR))
+        self.settings_tab_btn.clicked.connect(lambda: self._switch_page(self.PAGE_SETTINGS))
+
+        side_layout.addStretch(1)
+
+        self.now_playing_btn = QPushButton("Now Playing")
+        self.now_playing_btn.setIcon(make_nav_icon("play", "#6EE7B7"))
+        self.now_playing_btn.setIconSize(QSize(14, 14))
+        self.now_playing_btn.setObjectName("nowPlayingBtn")
+        self.now_playing_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.now_playing_btn.setVisible(False)
+        self.now_playing_btn.clicked.connect(lambda: self._switch_page(self.PAGE_PLAYER))
+        side_layout.addWidget(self.now_playing_btn)
+
+        outer.addWidget(self.sidebar)
+
+        # Main page stack
+        self.main_stack = QStackedWidget()
+        outer.addWidget(self.main_stack, stretch=1)
+
+        # Page 0: Default Start Page — Media Library
+        library_page = QFrame()
+        library_page.setObjectName("card")
+        lib_page_layout = QVBoxLayout(library_page)
+        lib_page_layout.setContentsMargins(16, 14, 16, 14)
+        lib_page_layout.setSpacing(10)
+
+        lib_hdr = QHBoxLayout()
+        lib_title_box = QVBoxLayout()
+        lib_title_box.setSpacing(2)
+        lib_title = QLabel("Media Library")
+        lib_title.setObjectName("appTitle")
+        lib_sub = QLabel("Browse and play your cataloged local videos")
+        lib_sub.setObjectName("appSubtitle")
+        lib_title_box.addWidget(lib_title)
+        lib_title_box.addWidget(lib_sub)
+        lib_hdr.addLayout(lib_title_box)
+        lib_hdr.addStretch(1)
+        lib_page_layout.addLayout(lib_hdr)
+
+        self.media_library = MediaLibraryWidget(db_path=library_db_path)
+        lib_page_layout.addWidget(self.media_library, stretch=1)
+        self.main_stack.addWidget(library_page)
+
+        # Page 1: Source Extractor
+        extractor_page = QWidget()
+        ext_layout = QVBoxLayout(extractor_page)
+        ext_layout.setContentsMargins(0, 0, 0, 0)
+        ext_layout.setSpacing(12)
+
+        ext_header = QHBoxLayout()
+        ext_header.setSpacing(12)
+        ext_title_box = QVBoxLayout()
+        ext_title_box.setSpacing(2)
+        ext_title_lbl = QLabel("Source Extractor")
+        ext_title_lbl.setObjectName("appTitle")
+        ext_subtitle_lbl = QLabel("Inspect webpages and capture playable video streams")
+        ext_subtitle_lbl.setObjectName("appSubtitle")
+        ext_title_box.addWidget(ext_title_lbl)
+        ext_title_box.addWidget(ext_subtitle_lbl)
+        ext_header.addLayout(ext_title_box)
+        ext_header.addStretch(1)
 
         self.status_pill = QLabel("Ready")
         self._set_status_pill("Ready")
-        header.addWidget(self.status_pill, alignment=Qt.AlignmentFlag.AlignVCenter)
-        outer.addLayout(header)
+        ext_header.addWidget(self.status_pill, alignment=Qt.AlignmentFlag.AlignVCenter)
 
-        # Input & Controls Card
+        self.extractor_options_btn = QPushButton("Options")
+        self.extractor_options_btn.setObjectName("smallBtn")
+        self.extractor_options_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.extractor_options_btn.setToolTip("Open Source Extractor settings")
+        self.extractor_options_btn.clicked.connect(lambda: self._switch_page(self.PAGE_SETTINGS))
+        ext_header.addWidget(self.extractor_options_btn, alignment=Qt.AlignmentFlag.AlignVCenter)
+        ext_layout.addLayout(ext_header)
+
         controls_card = QFrame()
         controls_card.setObjectName("card")
         controls_layout = QVBoxLayout(controls_card)
         controls_layout.setContentsMargins(16, 14, 16, 14)
-        controls_layout.setSpacing(12)
+        controls_layout.setSpacing(10)
 
         input_row = QHBoxLayout()
         input_row.setSpacing(10)
@@ -746,32 +958,6 @@ class MainWindow(QMainWindow):
         input_row.addWidget(self.clear_btn)
         controls_layout.addLayout(input_row)
 
-        checks_row = QHBoxLayout()
-        checks_row.setSpacing(18)
-
-        self.verify_checkbox = ModernCheckBox("Verify URLs & Headers")
-        self.verify_checkbox.setChecked(True)
-        self.headful_checkbox = ModernCheckBox("Show Browser Window")
-        self.headful_checkbox.setChecked(False)
-        self.extended_wait_checkbox = ModernCheckBox("Extended Wait (5s)")
-        self.extended_wait_checkbox.setChecked(True)
-        self.thumbnail_checkbox = ModernCheckBox("Capture Thumbnail")
-        self.thumbnail_checkbox.setChecked(True)
-        self.json_checkbox = ModernCheckBox("JSON Output")
-        self.json_checkbox.setChecked(False)
-        self.json_checkbox.toggled.connect(self._refresh_report_text)
-
-        for cb in (
-            self.verify_checkbox,
-            self.headful_checkbox,
-            self.extended_wait_checkbox,
-            self.thumbnail_checkbox,
-            self.json_checkbox,
-        ):
-            checks_row.addWidget(cb)
-        checks_row.addStretch(1)
-        controls_layout.addLayout(checks_row)
-
         self.progress_bar = QProgressBar()
         self.progress_bar.setObjectName("scanProgress")
         self.progress_bar.setTextVisible(False)
@@ -779,17 +965,14 @@ class MainWindow(QMainWindow):
         self.progress_bar.setRange(0, 0)
         self.progress_bar.setVisible(False)
         controls_layout.addWidget(self.progress_bar)
+        ext_layout.addWidget(controls_card)
 
-        outer.addWidget(controls_card)
-
-        # Main 2-column content area
         content_row = QHBoxLayout()
         content_row.setSpacing(14)
 
-        # Left column: Preview Card
         preview_card = QFrame()
         preview_card.setObjectName("card")
-        preview_card.setFixedWidth(332)
+        preview_card.setFixedWidth(THUMBNAIL_WIDTH + 34)
         preview_layout = QVBoxLayout(preview_card)
         preview_layout.setContentsMargins(16, 14, 16, 16)
         preview_layout.setSpacing(10)
@@ -826,7 +1009,6 @@ class MainWindow(QMainWindow):
         preview_layout.addStretch(1)
         content_row.addWidget(preview_card)
 
-        # Right column: Results Card
         results_card = QFrame()
         results_card.setObjectName("card")
         results_layout = QVBoxLayout(results_card)
@@ -842,22 +1024,15 @@ class MainWindow(QMainWindow):
         self.sources_tab_btn.setChecked(True)
         self.sources_tab_btn.setCursor(Qt.CursorShape.PointingHandCursor)
 
-        self.player_tab_btn = QPushButton("Media Player")
-        self.player_tab_btn.setObjectName("tabBtn")
-        self.player_tab_btn.setCheckable(True)
-        self.player_tab_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-
         self.report_tab_btn = QPushButton("Full Report")
         self.report_tab_btn.setObjectName("tabBtn")
         self.report_tab_btn.setCheckable(True)
         self.report_tab_btn.setCursor(Qt.CursorShape.PointingHandCursor)
 
-        self.sources_tab_btn.clicked.connect(lambda: self._switch_tab(0))
-        self.player_tab_btn.clicked.connect(lambda: self._switch_tab(1))
-        self.report_tab_btn.clicked.connect(lambda: self._switch_tab(2))
+        self.sources_tab_btn.clicked.connect(lambda: self._switch_extractor_tab(0))
+        self.report_tab_btn.clicked.connect(lambda: self._switch_extractor_tab(1))
 
         tab_bar.addWidget(self.sources_tab_btn)
-        tab_bar.addWidget(self.player_tab_btn)
         tab_bar.addWidget(self.report_tab_btn)
         tab_bar.addStretch(1)
 
@@ -877,9 +1052,8 @@ class MainWindow(QMainWindow):
 
         results_layout.addLayout(tab_bar)
 
-        self.stack = QStackedWidget()
+        self.extractor_stack = QStackedWidget()
 
-        # Page 0: Scrollable Source Cards + Troubleshooting
         self.sources_scroll = QScrollArea()
         self.sources_scroll.setObjectName("sourcesScroll")
         self.sources_scroll.setWidgetResizable(True)
@@ -889,26 +1063,212 @@ class MainWindow(QMainWindow):
         self.sources_list_layout.setContentsMargins(0, 4, 4, 4)
         self.sources_list_layout.setSpacing(10)
         self.sources_scroll.setWidget(self.sources_container)
-        self.stack.addWidget(self.sources_scroll)
+        self.extractor_stack.addWidget(self.sources_scroll)
 
-        # Page 1: Integrated Media Player
-        self.media_player = MediaPlayerWidget(
-            allow_private_networks=self._allow_private_networks
-        )
-        self.stack.addWidget(self.media_player)
-
-        # Page 2: Monospace Full Report
         self.report_view = QPlainTextEdit()
         self.report_view.setObjectName("reportView")
         self.report_view.setReadOnly(True)
         self.report_view.setPlaceholderText("Extraction report will appear here...")
-        self.stack.addWidget(self.report_view)
+        self.extractor_stack.addWidget(self.report_view)
 
-        results_layout.addWidget(self.stack, stretch=1)
+        results_layout.addWidget(self.extractor_stack, stretch=1)
         content_row.addWidget(results_card, stretch=1)
-        outer.addLayout(content_row, stretch=1)
+        ext_layout.addLayout(content_row, stretch=1)
+        self.main_stack.addWidget(extractor_page)
+
+        # Page 2: Settings
+        settings_scroll = QScrollArea()
+        settings_scroll.setObjectName("settingsScroll")
+        settings_scroll.setWidgetResizable(True)
+        settings_container = QWidget()
+        settings_container.setObjectName("settingsContainer")
+        settings_layout = QVBoxLayout(settings_container)
+        settings_layout.setContentsMargins(0, 0, 4, 4)
+        settings_layout.setSpacing(14)
+
+        settings_title = QLabel("Settings")
+        settings_title.setObjectName("appTitle")
+        settings_sub = QLabel("Configure your local media library, playback, and source extractor")
+        settings_sub.setObjectName("appSubtitle")
+        settings_layout.addWidget(settings_title)
+        settings_layout.addWidget(settings_sub)
+
+        # Card 1: Media Library Settings
+        lib_settings_card = QFrame()
+        lib_settings_card.setObjectName("card")
+        lib_settings_card.setMaximumWidth(780)
+        lib_set_layout = QVBoxLayout(lib_settings_card)
+        lib_set_layout.setContentsMargins(16, 14, 16, 14)
+        lib_set_layout.setSpacing(10)
+
+        lib_set_hdr = QLabel("MEDIA LIBRARY")
+        lib_set_hdr.setObjectName("eyebrow")
+        lib_set_layout.addWidget(lib_set_hdr)
+        lib_set_sub = QLabel("Manage local video folders and catalog database storage")
+        lib_set_sub.setObjectName("previewMeta")
+        lib_set_layout.addWidget(lib_set_sub)
+        lib_set_layout.addWidget(make_divider())
+
+        self.settings_db_path_label = QLabel(f"Catalog database: {self.media_library.store.db_path}")
+        self.settings_db_path_label.setObjectName("previewMeta")
+        self.settings_db_path_label.setWordWrap(True)
+        lib_set_layout.addWidget(self.settings_db_path_label)
+
+        self.settings_folders_label = QLabel("")
+        self.settings_folders_label.setObjectName("previewSummary")
+        lib_set_layout.addWidget(self.settings_folders_label)
+
+        lib_btn_row = QHBoxLayout()
+        lib_btn_row.setSpacing(8)
+        self.settings_add_folder_btn = QPushButton("Add Media Folder...")
+        self.settings_add_folder_btn.setObjectName("smallPrimaryBtn")
+        self.settings_add_folder_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.settings_add_folder_btn.clicked.connect(self.media_library._prompt_add_folder)
+        lib_btn_row.addWidget(self.settings_add_folder_btn)
+
+        self.settings_rescan_btn = QPushButton("Rescan All Folders")
+        self.settings_rescan_btn.setObjectName("smallBtn")
+        self.settings_rescan_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.settings_rescan_btn.clicked.connect(lambda: self.media_library.start_scan(None))
+        lib_btn_row.addWidget(self.settings_rescan_btn)
+        lib_btn_row.addStretch(1)
+        lib_set_layout.addLayout(lib_btn_row)
+        settings_layout.addWidget(lib_settings_card)
+
+        # Card 2: Playback Settings
+        pb_settings_card = QFrame()
+        pb_settings_card.setObjectName("card")
+        pb_settings_card.setMaximumWidth(780)
+        pb_set_layout = QVBoxLayout(pb_settings_card)
+        pb_set_layout.setContentsMargins(16, 14, 16, 14)
+        pb_set_layout.setSpacing(10)
+
+        pb_set_hdr = QLabel("PLAYBACK")
+        pb_set_hdr.setObjectName("eyebrow")
+        pb_set_layout.addWidget(pb_set_hdr)
+        pb_set_sub = QLabel("Adjust fullscreen overlay and player behavior")
+        pb_set_sub.setObjectName("previewMeta")
+        pb_set_layout.addWidget(pb_set_sub)
+        pb_set_layout.addWidget(make_divider())
+
+        hide_delay_row = QHBoxLayout()
+        hide_delay_row.setSpacing(8)
+        hide_delay_lbl = QLabel("Fullscreen controls auto-hide delay")
+        hide_delay_lbl.setObjectName("previewSummary")
+        hide_delay_row.addWidget(hide_delay_lbl)
+        hide_delay_row.addStretch(1)
+
+        self.fs_delay_minus_btn = QPushButton("−")
+        self.fs_delay_minus_btn.setObjectName("stepperBtn")
+        self.fs_delay_minus_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        hide_delay_row.addWidget(self.fs_delay_minus_btn)
+
+        self.fs_hide_delay_spin = QSpinBox()
+        self.fs_hide_delay_spin.setObjectName("settingsSpin")
+        self.fs_hide_delay_spin.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
+        self.fs_hide_delay_spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.fs_hide_delay_spin.setRange(1, 60)
+        self.fs_hide_delay_spin.setSuffix(" s")
+        self.fs_hide_delay_spin.setValue(5)
+        hide_delay_row.addWidget(self.fs_hide_delay_spin)
+
+        self.fs_delay_plus_btn = QPushButton("+")
+        self.fs_delay_plus_btn.setObjectName("stepperBtn")
+        self.fs_delay_plus_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        hide_delay_row.addWidget(self.fs_delay_plus_btn)
+
+        self.fs_delay_minus_btn.clicked.connect(
+            lambda: self.fs_hide_delay_spin.setValue(self.fs_hide_delay_spin.value() - 1)
+        )
+        self.fs_delay_plus_btn.clicked.connect(
+            lambda: self.fs_hide_delay_spin.setValue(self.fs_hide_delay_spin.value() + 1)
+        )
+        pb_set_layout.addLayout(hide_delay_row)
+        settings_layout.addWidget(pb_settings_card)
+
+        # Card 3: Source Extractor Settings
+        ext_settings_card = QFrame()
+        ext_settings_card.setObjectName("card")
+        ext_settings_card.setMaximumWidth(780)
+        ext_set_layout = QVBoxLayout(ext_settings_card)
+        ext_set_layout.setContentsMargins(16, 14, 16, 14)
+        ext_set_layout.setSpacing(10)
+
+        ext_set_hdr = QLabel("SOURCE EXTRACTOR")
+        ext_set_hdr.setObjectName("eyebrow")
+        ext_set_layout.addWidget(ext_set_hdr)
+        ext_set_sub = QLabel("Configure Playwright browser inspection, verification, and report output")
+        ext_set_sub.setObjectName("previewMeta")
+        ext_set_layout.addWidget(ext_set_sub)
+        ext_set_layout.addWidget(make_divider())
+
+        self.verify_checkbox = ModernCheckBox("Verify URLs & Headers")
+        self.verify_checkbox.setChecked(True)
+        self.headful_checkbox = ModernCheckBox("Show Browser Window")
+        self.headful_checkbox.setChecked(False)
+        self.extended_wait_checkbox = ModernCheckBox("Extended Wait (5s)")
+        self.extended_wait_checkbox.setChecked(True)
+        self.thumbnail_checkbox = ModernCheckBox("Capture Thumbnail")
+        self.thumbnail_checkbox.setChecked(True)
+        self.strict_js_checkbox = ModernCheckBox("Strict JS Isolation (Disable V8 JIT)")
+        self.strict_js_checkbox.setChecked(False)
+        self.json_checkbox = ModernCheckBox("JSON Output for Full Report")
+        self.json_checkbox.setChecked(False)
+        self.json_checkbox.toggled.connect(self._refresh_report_text)
+
+        for cb in (
+            self.verify_checkbox,
+            self.headful_checkbox,
+            self.extended_wait_checkbox,
+            self.thumbnail_checkbox,
+            self.strict_js_checkbox,
+            self.json_checkbox,
+        ):
+            ext_set_layout.addWidget(cb)
+        settings_layout.addWidget(ext_settings_card)
+        settings_layout.addStretch(1)
+
+        settings_scroll.setWidget(settings_container)
+        self.main_stack.addWidget(settings_scroll)
+
+        # Page 3: Full-Width Media Player
+        player_page = QFrame()
+        player_page.setObjectName("card")
+        player_page_layout = QVBoxLayout(player_page)
+        player_page_layout.setContentsMargins(16, 14, 16, 14)
+        player_page_layout.setSpacing(10)
+
+        player_top_bar = QHBoxLayout()
+        player_top_bar.setSpacing(10)
+        self.player_back_btn = QPushButton("← Back to Media Library")
+        self.player_back_btn.setObjectName("smallBtn")
+        self.player_back_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.player_back_btn.clicked.connect(self._return_from_player)
+        player_top_bar.addWidget(self.player_back_btn)
+
+        self.player_title_label = QLabel("Media Player")
+        self.player_title_label.setObjectName("previewTitle")
+        player_top_bar.addWidget(self.player_title_label, stretch=1)
+        player_page_layout.addLayout(player_top_bar)
+
+        self.media_player = MediaPlayerWidget(
+            allow_private_networks=self._allow_private_networks
+        )
+        player_page_layout.addWidget(self.media_player, stretch=1)
+        self.main_stack.addWidget(player_page)
+
+        # Wire cross-component signals
+        self.fs_hide_delay_spin.valueChanged.connect(
+            lambda secs: self.media_player.set_fullscreen_hide_delay_ms(secs * 1000)
+        )
+        self.media_library.play_requested.connect(self._play_library_item)
+        self.media_player.local_playback_progress.connect(
+            self.media_library.record_playback_progress
+        )
 
         self._render_empty_sources("Paste a URL above and click Extract to inspect video sources.")
+        self._refresh_settings_summary()
+        self._switch_page(self.PAGE_LIBRARY)
 
     def _set_status_pill(self, label: str) -> None:
         bg, fg, border = _STATUS_PILL_STYLES.get(label, ("#132A21", "#D1E7DC", "#224738"))
@@ -918,11 +1278,32 @@ class MainWindow(QMainWindow):
             "border-radius: 12px; padding: 5px 12px; font-size: 11px; font-weight: 700;"
         )
 
-    def _switch_tab(self, index: int) -> None:
-        self.stack.setCurrentIndex(index)
+    def _refresh_settings_summary(self) -> None:
+        folders = self.media_library.store.list_folders()
+        self.settings_folders_label.setText(
+            f"Cataloged folders: {len(folders)}"
+            if folders
+            else "Cataloged folders: None yet"
+        )
+
+    def _switch_page(self, index: int) -> None:
+        current = self.main_stack.currentIndex()
+        if current == self.PAGE_PLAYER and index != self.PAGE_PLAYER:
+            self.media_player.pause()
+        self.main_stack.setCurrentIndex(index)
+        self.library_tab_btn.setChecked(index == self.PAGE_LIBRARY)
+        self.extractor_tab_btn.setChecked(index == self.PAGE_EXTRACTOR)
+        self.settings_tab_btn.setChecked(index == self.PAGE_SETTINGS)
+        if index == self.PAGE_SETTINGS:
+            self._refresh_settings_summary()
+
+    def _switch_extractor_tab(self, index: int) -> None:
+        self.extractor_stack.setCurrentIndex(index)
         self.sources_tab_btn.setChecked(index == 0)
-        self.player_tab_btn.setChecked(index == 1)
-        self.report_tab_btn.setChecked(index == 2)
+        self.report_tab_btn.setChecked(index == 1)
+
+    def _return_from_player(self) -> None:
+        self._switch_page(self._player_return_page)
 
     def build_config(self) -> ExtractionConfig:
         """Build an ExtractionConfig from the current checkbox states."""
@@ -933,6 +1314,7 @@ class MainWindow(QMainWindow):
             verify_urls=self.verify_checkbox.isChecked(),
             capture_thumbnail=self.thumbnail_checkbox.isChecked(),
             allow_private_networks=self._allow_private_networks,
+            strict_js_isolation=self.strict_js_checkbox.isChecked(),
         )
 
     def _clear_sources_layout(self) -> None:
@@ -971,6 +1353,7 @@ class MainWindow(QMainWindow):
             self.summary_label.setText("Please enter a valid URL starting with http:// or https://.")
             return
 
+        self._switch_page(self.PAGE_EXTRACTOR)
         self._set_busy(True)
         self._set_status_pill("Scanning")
         self.preview_play_btn.setEnabled(False)
@@ -1044,8 +1427,25 @@ class MainWindow(QMainWindow):
         self._refresh_report_text()
 
     def _play_source(self, source: MediaSource) -> None:
-        self._switch_tab(1)
+        self._player_return_page = self.PAGE_EXTRACTOR
+        self.player_back_btn.setText("← Back to Source Extractor")
+        self.player_title_label.setText(f"{source.media_format.value} ({source.resolution})")
+        self.now_playing_btn.setVisible(True)
+        self._switch_page(self.PAGE_PLAYER)
         self.media_player.load_source(source, auto_play=True)
+
+    def _play_library_item(self, item: LibraryItem, start_ms: int = 0) -> None:
+        self._player_return_page = self.PAGE_LIBRARY
+        self.player_back_btn.setText("← Back to Media Library")
+        self.player_title_label.setText(item.title)
+        self.now_playing_btn.setVisible(True)
+        self._switch_page(self.PAGE_PLAYER)
+        self.media_player.load_local_file(
+            item.file_path,
+            auto_play=True,
+            start_position_ms=start_ms,
+            title=item.title,
+        )
 
     def _play_primary_source(self) -> None:
         if self._current_result and self._current_result.sources:
@@ -1157,14 +1557,16 @@ class MainWindow(QMainWindow):
         self.thumbnail_preview.set_placeholder("Video thumbnail preview")
         self.preview_play_btn.setEnabled(False)
         self.media_player.clear()
+        self.now_playing_btn.setVisible(False)
         self.copy_report_btn.setEnabled(False)
         self.save_report_btn.setEnabled(False)
         self.report_view.clear()
         self._render_empty_sources("Paste a URL above and click Extract to inspect video sources.")
-        self._switch_tab(0)
+        self._switch_extractor_tab(0)
 
     def closeEvent(self, event) -> None:  # noqa: N802
         self.media_player.cleanup()
+        self.media_library.cleanup()
         if self._worker is not None and self._worker.isRunning():
             self._worker.wait(5000)
         super().closeEvent(event)

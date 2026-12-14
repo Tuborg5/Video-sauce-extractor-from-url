@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import secrets
 import threading
+import time
 from bisect import bisect_right
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -12,11 +13,12 @@ from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
 import httpx
-from PyQt6.QtCore import QEvent, QTimer, Qt, QUrl, pyqtSignal
-from PyQt6.QtGui import QKeyEvent, QMouseEvent
+from PyQt6.QtCore import QEvent, QPoint, QTimer, Qt, QUrl, pyqtSignal
+from PyQt6.QtGui import QCursor, QKeyEvent, QMouseEvent, QWindow
 from PyQt6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PyQt6.QtMultimediaWidgets import QVideoWidget
 from PyQt6.QtWidgets import (
+    QApplication,
     QComboBox,
     QFileDialog,
     QFrame,
@@ -44,6 +46,18 @@ from .security import (
 )
 
 SEEK_STEP_MS = 10_000
+FULLSCREEN_CONTROLS_HIDE_DELAY_MS = 5_000
+
+_FS_POINTER_MOVE_EVENTS = frozenset((QEvent.Type.MouseMove, QEvent.Type.HoverMove))
+_FS_DIRECT_ACTIVITY_EVENTS = frozenset(
+    (
+        QEvent.Type.MouseButtonPress,
+        QEvent.Type.MouseButtonRelease,
+        QEvent.Type.Wheel,
+        QEvent.Type.TouchBegin,
+        QEvent.Type.TouchUpdate,
+    )
+)
 
 _EXT_URI_RE = re.compile(r'URI="([^"]+)"')
 _BANDWIDTH_RE = re.compile(r"BANDWIDTH=(\d+)")
@@ -882,9 +896,32 @@ class _FullscreenPlayerWindow(QWidget):
         self._owner = owner
         self.setObjectName("fullscreenHost")
         self.setWindowTitle("Media Player — Fullscreen")
+        self.setMouseTracking(True)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
+
+    def _is_fullscreen_target(self, obj: object) -> bool:
+        if isinstance(obj, QWidget):
+            return obj is self or obj.window() is self
+        if isinstance(obj, QWindow):
+            host_handle = self.windowHandle()
+            if host_handle is None:
+                return False
+            return MediaPlayerWidget._is_descendant_window(obj, host_handle)
+        return False
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        etype = event.type()
+        if etype in _FS_POINTER_MOVE_EVENTS and self._is_fullscreen_target(obj):
+            global_pos = event.globalPosition().toPoint() if hasattr(event, "globalPosition") else QCursor.pos()
+            self._owner._on_fullscreen_pointer_move(global_pos)
+        elif etype in _FS_DIRECT_ACTIVITY_EVENTS and self._is_fullscreen_target(obj):
+            self._owner._on_fullscreen_activity()
+        elif etype == QEvent.Type.KeyPress and self._is_fullscreen_target(obj):
+            if event.key() not in (Qt.Key.Key_Escape, Qt.Key.Key_F):
+                self._owner._on_fullscreen_activity()
+        return False
 
     def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
         key = event.key()
@@ -893,18 +930,22 @@ class _FullscreenPlayerWindow(QWidget):
             event.accept()
             return
         if key == Qt.Key.Key_Space:
+            self._owner._on_fullscreen_activity()
             self._owner.toggle_play_pause()
             event.accept()
             return
         if key == Qt.Key.Key_Left:
+            self._owner._on_fullscreen_activity()
             self._owner.seek_backward_10s()
             event.accept()
             return
         if key == Qt.Key.Key_Right:
+            self._owner._on_fullscreen_activity()
             self._owner.seek_forward_10s()
             event.accept()
             return
         if key == Qt.Key.Key_M:
+            self._owner._on_fullscreen_activity()
             self._owner.toggle_mute()
             event.accept()
             return
@@ -918,14 +959,18 @@ class _FullscreenPlayerWindow(QWidget):
 class MediaPlayerWidget(QWidget):
     """Integrated PyQt6 media player with Play/Pause, Stop, -10s/+10s, Mute, seek, volume, and Fullscreen."""
 
+    local_playback_progress = pyqtSignal(str, int, int)
+
     def __init__(
         self,
         parent: QWidget | None = None,
         *,
         allow_private_networks: bool = False,
+        fullscreen_hide_delay_ms: int = FULLSCREEN_CONTROLS_HIDE_DELAY_MS,
     ) -> None:
         super().__init__(parent)
         self._allow_private_networks = allow_private_networks
+        self._fullscreen_hide_delay_ms = max(1, int(fullscreen_hide_delay_ms))
         self.player = QMediaPlayer(self)
         self.audio_output = QAudioOutput(self)
         self.video_widget = QVideoWidget()
@@ -944,6 +989,10 @@ class MediaPlayerWidget(QWidget):
         self._source_applied = False
         self._is_seeking = False
 
+        self._current_local_path: str | None = None
+        self._pending_local_seek_ms: int = 0
+        self._last_progress_emit_time: float = 0.0
+
         self._active_hls_id: str | None = None
         self._hls_offset_ms = 0
         self._hls_total_duration_ms = 0
@@ -952,6 +1001,11 @@ class MediaPlayerWidget(QWidget):
         self._hls_reset_to_start = False
 
         self._fullscreen_window: _FullscreenPlayerWindow | None = None
+        self._last_fs_mouse_global_pos: QPoint | None = None
+        self._fullscreen_controls_timer = QTimer(self)
+        self._fullscreen_controls_timer.setSingleShot(True)
+        self._fullscreen_controls_timer.setInterval(self._fullscreen_hide_delay_ms)
+        self._fullscreen_controls_timer.timeout.connect(self._on_fullscreen_controls_timeout)
 
         self._build_ui()
         self._connect_signals()
@@ -994,6 +1048,7 @@ class MediaPlayerWidget(QWidget):
         video_frame.setObjectName("videoFrame")
         video_frame.setMinimumHeight(240)
         video_frame.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.video_frame = video_frame
         frame_layout = QVBoxLayout(video_frame)
         frame_layout.setContentsMargins(2, 2, 2, 2)
 
@@ -1015,6 +1070,13 @@ class MediaPlayerWidget(QWidget):
         frame_layout.addWidget(self.video_stack)
         self.player_surface_layout.addWidget(video_frame, stretch=1)
 
+        # Controls container (seek bar + transport controls) for atomic fullscreen auto-hide
+        self.controls_container = QWidget()
+        self.controls_container.setObjectName("playerControlsContainer")
+        controls_container_layout = QVBoxLayout(self.controls_container)
+        controls_container_layout.setContentsMargins(0, 0, 0, 0)
+        controls_container_layout.setSpacing(10)
+
         # Seek bar row
         seek_row = QHBoxLayout()
         seek_row.setSpacing(10)
@@ -1032,11 +1094,12 @@ class MediaPlayerWidget(QWidget):
         self.duration_label = QLabel("00:00")
         self.duration_label.setObjectName("timeLabel")
         seek_row.addWidget(self.duration_label)
-        self.player_surface_layout.addLayout(seek_row)
+        controls_container_layout.addLayout(seek_row)
 
         # Transport, volume, and fullscreen controls bar
         controls_bar = QFrame()
         controls_bar.setObjectName("playerControlsBar")
+        self.controls_bar = controls_bar
         ctrl_layout = QHBoxLayout(controls_bar)
         ctrl_layout.setContentsMargins(10, 8, 10, 8)
         ctrl_layout.setSpacing(8)
@@ -1099,7 +1162,8 @@ class MediaPlayerWidget(QWidget):
         self.fullscreen_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         ctrl_layout.addWidget(self.fullscreen_btn)
 
-        self.player_surface_layout.addWidget(controls_bar)
+        controls_container_layout.addWidget(controls_bar)
+        self.player_surface_layout.addWidget(self.controls_container)
         self._surface_layout_index = self._main_layout.count()
         self._main_layout.addWidget(self.player_surface, stretch=1)
 
@@ -1141,6 +1205,82 @@ class MediaPlayerWidget(QWidget):
         """Return True while the player surface is displayed in fullscreen mode."""
         return self._fullscreen_window is not None
 
+    @staticmethod
+    def _is_descendant_window(win: QWindow, ancestor: QWindow) -> bool:
+        cur: QWindow | None = win
+        while cur is not None:
+            if cur is ancestor:
+                return True
+            cur = cur.parent()
+        return False
+
+    def _enable_fullscreen_mouse_tracking(self) -> None:
+        self.player_surface.setMouseTracking(True)
+        for child in self.player_surface.findChildren(QWidget):
+            child.setMouseTracking(True)
+
+    def _is_interacting_with_controls(self) -> bool:
+        return self._is_seeking or self.seek_slider.isSliderDown() or self.volume_slider.isSliderDown()
+
+    def _set_fullscreen_cursor_hidden(self, hidden: bool) -> None:
+        fs_win = self._fullscreen_window
+        targets: list[QWidget] = [self.player_surface, self.video_widget]
+        if fs_win is not None:
+            targets.append(fs_win)
+        for widget in targets:
+            if hidden:
+                widget.setCursor(Qt.CursorShape.BlankCursor)
+            else:
+                widget.unsetCursor()
+
+        app = QApplication.instance()
+        host_handle = fs_win.windowHandle() if fs_win is not None else None
+        if app is not None and host_handle is not None:
+            for win in app.allWindows():
+                if self._is_descendant_window(win, host_handle):
+                    if hidden:
+                        win.setCursor(Qt.CursorShape.BlankCursor)
+                    else:
+                        win.unsetCursor()
+
+    def _set_fullscreen_controls_visible(self, visible: bool) -> None:
+        self.controls_container.setVisible(visible)
+        if self.is_fullscreen():
+            if visible:
+                self.player_surface_layout.setContentsMargins(12, 12, 12, 12)
+            else:
+                self.player_surface_layout.setContentsMargins(0, 0, 0, 0)
+            self._set_fullscreen_cursor_hidden(not visible)
+            if not visible and self._fullscreen_window is not None:
+                self._fullscreen_window.setFocus(Qt.FocusReason.OtherFocusReason)
+        else:
+            self.controls_container.setVisible(True)
+            self.player_surface_layout.setContentsMargins(0, 0, 0, 0)
+            self._set_fullscreen_cursor_hidden(False)
+
+    def _on_fullscreen_pointer_move(self, global_pos: QPoint) -> None:
+        if not self.is_fullscreen():
+            return
+        if self._last_fs_mouse_global_pos is not None and global_pos == self._last_fs_mouse_global_pos:
+            return
+        self._last_fs_mouse_global_pos = QPoint(global_pos)
+        self._on_fullscreen_activity()
+
+    def _on_fullscreen_activity(self) -> None:
+        if not self.is_fullscreen():
+            return
+        if not self.controls_container.isVisible():
+            self._set_fullscreen_controls_visible(True)
+        self._fullscreen_controls_timer.start(self._fullscreen_hide_delay_ms)
+
+    def _on_fullscreen_controls_timeout(self) -> None:
+        if not self.is_fullscreen():
+            return
+        if self._is_interacting_with_controls():
+            self._fullscreen_controls_timer.start(self._fullscreen_hide_delay_ms)
+            return
+        self._set_fullscreen_controls_visible(False)
+
     def enter_fullscreen(self) -> None:
         """Detach the player surface (video + controls) into a fullscreen window."""
         if self._fullscreen_window is not None:
@@ -1156,23 +1296,40 @@ class MediaPlayerWidget(QWidget):
         fs_win = _FullscreenPlayerWindow(self)
         fs_win.setStyleSheet(host_style)
 
+        self._enable_fullscreen_mouse_tracking()
+        self.controls_container.setVisible(True)
         self._main_layout.removeWidget(self.player_surface)
         self.player_surface_layout.setContentsMargins(12, 12, 12, 12)
         fs_win.layout().addWidget(self.player_surface)
 
         self._fullscreen_window = fs_win
+        self._last_fs_mouse_global_pos = QCursor.pos()
         self._sync_fullscreen_button(True)
         fs_win.showFullScreen()
         fs_win.setFocus(Qt.FocusReason.OtherFocusReason)
+        self._set_fullscreen_cursor_hidden(False)
+
+        app = QApplication.instance()
+        if app is not None:
+            app.installEventFilter(fs_win)
+        self._fullscreen_controls_timer.start(self._fullscreen_hide_delay_ms)
 
     def exit_fullscreen(self) -> None:
         """Restore the player surface back into its docked layout."""
         fs_win = self._fullscreen_window
         if fs_win is None:
             return
+
+        self._fullscreen_controls_timer.stop()
+        app = QApplication.instance()
+        if app is not None:
+            app.removeEventFilter(fs_win)
+        self._set_fullscreen_cursor_hidden(False)
         self._fullscreen_window = None
+        self._last_fs_mouse_global_pos = None
 
         fs_win.layout().removeWidget(self.player_surface)
+        self.controls_container.setVisible(True)
         self.player_surface_layout.setContentsMargins(0, 0, 0, 0)
         self._main_layout.insertWidget(self._surface_layout_index, self.player_surface, stretch=1)
         fs_win.hide()
@@ -1190,6 +1347,13 @@ class MediaPlayerWidget(QWidget):
         """Toggle between docked and fullscreen player mode."""
         self.set_fullscreen(not self.is_fullscreen())
 
+    def set_fullscreen_hide_delay_ms(self, delay_ms: int) -> None:
+        """Update the fullscreen controls inactivity timeout in milliseconds."""
+        self._fullscreen_hide_delay_ms = max(500, int(delay_ms))
+        self._fullscreen_controls_timer.setInterval(self._fullscreen_hide_delay_ms)
+        if self.is_fullscreen() and self._fullscreen_controls_timer.isActive():
+            self._fullscreen_controls_timer.start(self._fullscreen_hide_delay_ms)
+
     def _sync_fullscreen_button(self, active: bool) -> None:
         self.fullscreen_btn.blockSignals(True)
         self.fullscreen_btn.setChecked(active)
@@ -1200,8 +1364,48 @@ class MediaPlayerWidget(QWidget):
         self.play_pause_btn.setText("Pause" if playing else "Play")
         self.play_pause_btn.setToolTip("Pause" if playing else "Play")
 
+    def _emit_local_progress(
+        self,
+        *,
+        force: bool = False,
+        position_override: int | None = None,
+    ) -> None:
+        if self._current_local_path is None:
+            return
+        if self._pending_local_seek_ms > 0 and position_override is None:
+            return
+        now = time.monotonic()
+        if not force and (now - self._last_progress_emit_time) < 2.0:
+            return
+        pos = max(0, int(position_override)) if position_override is not None else self.current_position_ms()
+        dur = self.total_duration_ms()
+        if pos > 0 or position_override is not None:
+            self._last_progress_emit_time = now
+            self.local_playback_progress.emit(self._current_local_path, pos, dur)
+
+    def _apply_pending_local_seek(self) -> None:
+        if self._pending_local_seek_ms <= 0:
+            return
+        status = self.player.mediaStatus()
+        dur = self.total_duration_ms()
+        if dur <= 0 and status not in (
+            QMediaPlayer.MediaStatus.LoadedMedia,
+            QMediaPlayer.MediaStatus.BufferedMedia,
+        ):
+            return
+        target = self._pending_local_seek_ms
+        if dur > 0:
+            target = min(target, dur)
+        self._pending_local_seek_ms = 0
+        self.player.setPosition(target)
+        self.seek_slider.setValue(target)
+        self.elapsed_label.setText(format_time_ms(target))
+
     def set_sources(self, sources: list[MediaSource]) -> None:
         """Populate the detected source dropdown without starting network playback."""
+        self._emit_local_progress(force=True)
+        self._current_local_path = None
+        self._pending_local_seek_ms = 0
         self.player.stop()
         self.player.setSource(QUrl())
         self._proxy.reset_routes()
@@ -1272,6 +1476,9 @@ class MediaPlayerWidget(QWidget):
         is_hls: bool | None = None,
     ) -> None:
         """Load a validated http(s) URL into QMediaPlayer, routing HLS/headered streams through LocalMediaProxy."""
+        self._emit_local_progress(force=True)
+        self._current_local_path = None
+        self._pending_local_seek_ms = 0
         self.player.stop()
         self._reset_timeline()
         self._clear_hls_state()
@@ -1309,18 +1516,29 @@ class MediaPlayerWidget(QWidget):
         if auto_play:
             self.player.play()
 
-    def load_local_file(self, path: str | Path, *, auto_play: bool = True) -> None:
+    def load_local_file(
+        self,
+        path: str | Path,
+        *,
+        auto_play: bool = True,
+        start_position_ms: int = 0,
+        title: str | None = None,
+    ) -> None:
         """Load a local video or audio file into QMediaPlayer."""
-        file_path = Path(path)
+        self._emit_local_progress(force=True)
+        file_path = Path(path).resolve()
         self.player.stop()
         self._reset_timeline()
         self._clear_hls_state()
         self._pending_source = None
         self._source_applied = True
+        self._current_local_path = str(file_path)
+        self._pending_local_seek_ms = max(0, int(start_position_ms))
+        self._last_progress_emit_time = 0.0
         self.video_stack.setCurrentIndex(1)
         self.player.setSource(QUrl.fromLocalFile(str(file_path)))
         self.state_badge.setText("Loading" if auto_play else "Ready")
-        self.info_label.setText(f"Local file: {file_path.name}")
+        self.info_label.setText(f"Library: {title}" if title else f"Local file: {file_path.name}")
 
         if auto_play:
             self.player.play()
@@ -1345,6 +1563,7 @@ class MediaPlayerWidget(QWidget):
     def pause(self) -> None:
         """Pause playback."""
         self.player.pause()
+        self._emit_local_progress(force=True)
 
     def toggle_play_pause(self) -> None:
         """Toggle between Play and Pause using the single Play/Pause button."""
@@ -1355,6 +1574,7 @@ class MediaPlayerWidget(QWidget):
 
     def stop(self) -> None:
         """Stop playback and reset the playhead to 00:00."""
+        self._emit_local_progress(force=True)
         self._hls_offset_ms = 0
         self._hls_seek_in_progress = False
         self._hls_resume_after_seek = False
@@ -1462,6 +1682,9 @@ class MediaPlayerWidget(QWidget):
 
     def clear(self) -> None:
         """Stop playback and reset the media player back to its idle state."""
+        self._emit_local_progress(force=True)
+        self._current_local_path = None
+        self._pending_local_seek_ms = 0
         self.exit_fullscreen()
         self.player.stop()
         self.player.setSource(QUrl())
@@ -1485,6 +1708,9 @@ class MediaPlayerWidget(QWidget):
 
     def cleanup(self) -> None:
         """Exit fullscreen, stop playback, detach media source, and close the local header proxy."""
+        self._emit_local_progress(force=True)
+        self._current_local_path = None
+        self._pending_local_seek_ms = 0
         self.exit_fullscreen()
         self.player.stop()
         self.player.setSource(QUrl())
@@ -1545,6 +1771,7 @@ class MediaPlayerWidget(QWidget):
         virtual_pos = max(0, self._hls_offset_ms + position)
         self.seek_slider.setValue(virtual_pos)
         self.elapsed_label.setText(format_time_ms(virtual_pos))
+        self._emit_local_progress(force=False)
 
     def _on_duration_changed(self, duration: int) -> None:
         safe_duration = max(0, duration)
@@ -1562,6 +1789,7 @@ class MediaPlayerWidget(QWidget):
         self.seek_slider.setRange(0, safe_duration)
         self.seek_slider.setEnabled(safe_duration > 0)
         self.duration_label.setText(format_time_ms(safe_duration))
+        self._apply_pending_local_seek()
 
     def _on_playback_state_changed(self, state: QMediaPlayer.PlaybackState) -> None:
         if state == QMediaPlayer.PlaybackState.PlayingState:
@@ -1597,6 +1825,14 @@ class MediaPlayerWidget(QWidget):
             self.state_badge.setText("Buffering")
         elif status == QMediaPlayer.MediaStatus.EndOfMedia:
             self.state_badge.setText("Ended")
+            final_pos = max(self.total_duration_ms(), self.current_position_ms())
+            self._emit_local_progress(force=True, position_override=final_pos)
+
+        if status in (
+            QMediaPlayer.MediaStatus.LoadedMedia,
+            QMediaPlayer.MediaStatus.BufferedMedia,
+        ):
+            self._apply_pending_local_seek()
 
         if self._hls_seek_in_progress and status in (
             QMediaPlayer.MediaStatus.LoadedMedia,
