@@ -37,6 +37,7 @@ from PyQt6.QtWidgets import (
 
 from .library import LibraryItem, MediaLibraryStore, ScanSummary, format_file_size
 from .media_player import format_time_ms
+from .themes import ThemePalette, get_active_palette
 from .ui_widgets import ModernCheckBox
 
 CARD_POSTER_WIDTH = 228
@@ -106,6 +107,7 @@ class LibraryPosterLabel(QLabel):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self._last_poster_args: dict[str, object] | None = None
         self.setFixedSize(CARD_POSTER_WIDTH, CARD_POSTER_HEIGHT)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
@@ -125,8 +127,19 @@ class LibraryPosterLabel(QLabel):
         top_right_badge: str | None = None,
         bottom_right_badge: str | None = None,
         progress_ratio: float = 0.0,
+        palette: ThemePalette | None = None,
     ) -> None:
         """Render the thumbnail or fallback poster canvas with crisp corner badges."""
+        self._last_poster_args = {
+            "thumbnail_path": thumbnail_path,
+            "top_left_badge": top_left_badge,
+            "top_left_accent": top_left_accent,
+            "top_right_badge": top_right_badge,
+            "bottom_right_badge": bottom_right_badge,
+            "progress_ratio": progress_ratio,
+        }
+        pal = palette or get_active_palette()
+
         canvas = QPixmap(CARD_POSTER_WIDTH, CARD_POSTER_HEIGHT)
         canvas.fill(Qt.GlobalColor.transparent)
 
@@ -154,13 +167,13 @@ class LibraryPosterLabel(QLabel):
 
         if not loaded:
             grad = QLinearGradient(0, 0, CARD_POSTER_WIDTH, CARD_POSTER_HEIGHT)
-            grad.setColorAt(0.0, QColor("#10281E"))
-            grad.setColorAt(1.0, QColor("#06100C"))
+            grad.setColorAt(0.0, QColor(pal.placeholder_grad_start))
+            grad.setColorAt(1.0, QColor(pal.placeholder_grad_end))
             painter.fillRect(0, 0, CARD_POSTER_WIDTH, CARD_POSTER_HEIGHT, grad)
 
             cx, cy = CARD_POSTER_WIDTH // 2, CARD_POSTER_HEIGHT // 2
-            painter.setBrush(QColor("#132A21"))
-            painter.setPen(QPen(QColor("#234B3B"), 1.2))
+            painter.setBrush(QColor(pal.bg_elevated))
+            painter.setPen(QPen(QColor(pal.border_elevated), 1.2))
             painter.drawEllipse(cx - 18, cy - 18, 36, 36)
 
             triangle = QPolygonF(
@@ -170,7 +183,7 @@ class LibraryPosterLabel(QLabel):
                     QPointF(cx + 8, cy),
                 ]
             )
-            painter.setBrush(QColor("#22C55E"))
+            painter.setBrush(QColor(pal.accent_bright))
             painter.setPen(Qt.PenStyle.NoPen)
             painter.drawPolygon(triangle)
 
@@ -197,9 +210,16 @@ class LibraryPosterLabel(QLabel):
             return w
 
         if top_left_badge:
-            bg = QColor(6, 78, 59, 230) if top_left_accent else QColor(7, 18, 14, 215)
-            fg = QColor("#6EE7B7") if top_left_accent else QColor("#ECFDF5")
-            border = QColor(16, 185, 129, 200) if top_left_accent else QColor(255, 255, 255, 45)
+            if top_left_accent:
+                bg = QColor(pal.success_bg)
+                bg.setAlpha(235)
+                fg = QColor(pal.success_fg)
+                border = QColor(pal.success_border)
+                border.setAlpha(210)
+            else:
+                bg = QColor(7, 18, 14, 215)
+                fg = QColor("#ECFDF5")
+                border = QColor(255, 255, 255, 45)
             _draw_badge(top_left_badge, 7, 7, bg=bg, fg=fg, border=border)
 
         if top_right_badge and top_right_badge != "Unknown":
@@ -237,19 +257,26 @@ class LibraryPosterLabel(QLabel):
             bar_h = 4
             bar_y = CARD_POSTER_HEIGHT - bar_h
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(15, 36, 27, 230))
+            track_color = QColor(pal.bg_video)
+            track_color.setAlpha(215)
+            painter.setBrush(track_color)
             painter.drawRect(0, bar_y, CARD_POSTER_WIDTH, bar_h)
             fill_w = max(6, int(round(CARD_POSTER_WIDTH * min(1.0, progress_ratio))))
-            painter.setBrush(QColor("#22C55E"))
+            painter.setBrush(QColor(pal.accent_bright))
             painter.drawRect(0, bar_y, fill_w, bar_h)
 
         painter.setClipping(False)
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.setPen(QPen(QColor("#224738"), 1.0))
+        painter.setPen(QPen(QColor(pal.border_elevated), 1.0))
         painter.drawRoundedRect(0, 0, CARD_POSTER_WIDTH - 1, CARD_POSTER_HEIGHT - 1, 9, 9)
         painter.end()
 
         self.setPixmap(canvas)
+
+    def apply_theme(self, palette: ThemePalette | None = None) -> None:
+        """Re-render the poster canvas using the supplied or active ThemePalette."""
+        if self._last_poster_args is not None:
+            self.set_poster(**self._last_poster_args, palette=palette)
 
 
 class LibraryItemCard(QFrame):
@@ -285,8 +312,8 @@ class LibraryItemCard(QFrame):
         layout.addSpacing(8)
 
         self.title_label = QLabel()
+        self.title_label.setObjectName("libraryCardTitle")
         self.title_label.setFixedHeight(20)
-        self.title_label.setStyleSheet("color: #ECFDF5; font-size: 12px; font-weight: 700;")
         fm = self.title_label.fontMetrics()
         elided_title = fm.elidedText(item.title, Qt.TextElideMode.ElideRight, CARD_POSTER_WIDTH)
         self.title_label.setText(elided_title)
@@ -310,8 +337,8 @@ class LibraryItemCard(QFrame):
             meta_parts.append(format_file_size(item.file_size_bytes))
         meta_text = " • ".join(meta_parts) if meta_parts else "Local video"
         self.meta_label = QLabel(meta_text)
+        self.meta_label.setObjectName("libraryCardMeta")
         self.meta_label.setFixedHeight(16)
-        self.meta_label.setStyleSheet("color: #8DB5A2; font-size: 10px;")
         self.meta_label.setText(
             self.meta_label.fontMetrics().elidedText(meta_text, Qt.TextElideMode.ElideRight, CARD_POSTER_WIDTH)
         )
@@ -411,8 +438,8 @@ class LibraryGroupCard(QFrame):
         layout.addSpacing(8)
 
         self.title_label = QLabel()
+        self.title_label.setObjectName("libraryCardTitle")
         self.title_label.setFixedHeight(20)
-        self.title_label.setStyleSheet("color: #ECFDF5; font-size: 12px; font-weight: 700;")
         elided = self.title_label.fontMetrics().elidedText(
             group_name, Qt.TextElideMode.ElideRight, CARD_POSTER_WIDTH
         )
@@ -427,8 +454,8 @@ class LibraryGroupCard(QFrame):
         else:
             sub_parts.append("All watched")
         self.meta_label = QLabel(" • ".join(sub_parts))
+        self.meta_label.setObjectName("libraryCardMeta")
         self.meta_label.setFixedHeight(16)
-        self.meta_label.setStyleSheet("color: #8DB5A2; font-size: 10px;")
         layout.addWidget(self.meta_label)
         layout.addSpacing(10)
 
@@ -598,7 +625,7 @@ class MediaLibraryWidget(QWidget):
         gb_layout.addWidget(self.back_btn)
 
         self.group_title_label = QLabel("")
-        self.group_title_label.setStyleSheet("color: #ECFDF5; font-size: 12px; font-weight: 700;")
+        self.group_title_label.setObjectName("libraryCardTitle")
         gb_layout.addWidget(self.group_title_label, stretch=1)
 
         self.group_bar.setVisible(False)
@@ -927,6 +954,13 @@ class MediaLibraryWidget(QWidget):
             )
 
         self.library_layout.addStretch(1)
+
+    def apply_theme(self, palette: ThemePalette) -> None:
+        """Re-render custom-painted library posters and checkboxes for the active theme."""
+        for poster in self.findChildren(LibraryPosterLabel):
+            poster.apply_theme(palette)
+        for checkbox in self.findChildren(ModernCheckBox):
+            checkbox.update()
 
     def cleanup(self) -> None:
         """Cancel any active background scan and close the SQLite catalog store."""

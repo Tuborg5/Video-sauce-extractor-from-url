@@ -29,6 +29,7 @@ from PyQt6.QtWidgets import (
     QApplication,
     QFileDialog,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -48,13 +49,26 @@ from PyQt6.QtWidgets import (
 from ._version import __version__
 from .extractor import ExtractionConfig, extract_media
 from .formatter import _build_download_commands, format_json_report, format_markdown_report
-from .library import LibraryItem
+from .library import LibraryItem, get_default_library_dir
 from .library_widget import MediaLibraryWidget
 from .media_player import MediaPlayerWidget
 from .models import ExtractionResult, ExtractionStatus, MediaSource
 from .security import is_safe_image_bytes
+from .themes import (
+    DEFAULT_THEME_ID,
+    DEFAULT_THEME_MODE,
+    ThemePalette,
+    build_stylesheet,
+    get_active_palette,
+    get_theme_palette,
+    list_themes,
+    normalize_theme_selection,
+    set_active_palette,
+    status_pill_styles,
+)
 from .ui_widgets import (
     ModernCheckBox,
+    ThemeSwatchButton,
     make_brand_badge_pixmap,
     make_divider,
     make_nav_icon,
@@ -71,459 +85,15 @@ from .updater import (
 THUMBNAIL_WIDTH = 300
 THUMBNAIL_HEIGHT = 169
 
-DARK_GREEN_STYLESHEET = """
-QMainWindow, QWidget#centralRoot, QWidget#fullscreenHost {
-    background-color: #07120E;
-    color: #ECFDF5;
-    font-family: "Inter", "Segoe UI", "Noto Sans", sans-serif;
-}
-QWidget#playerSurface {
-    background-color: transparent;
-}
-QFrame#card {
-    background-color: #0D1D17;
-    border: 1px solid #1B382C;
-    border-radius: 14px;
-}
-QFrame#sourceCard {
-    background-color: #0A1712;
-    border: 1px solid #173126;
-    border-radius: 10px;
-}
-QFrame#sourceCard:hover {
-    border-color: #254E3E;
-}
-QFrame#troubleshootCard {
-    background-color: #0F241C;
-    border: 1px solid #214637;
-    border-radius: 10px;
-}
-QFrame#videoFrame {
-    background-color: #040B08;
-    border: 1px solid #1B382C;
-    border-radius: 10px;
-}
-QWidget#videoPlaceholder {
-    background-color: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #0B1B14, stop:1 #050E0A);
-    color: #6F9986;
-    border-radius: 8px;
-}
-QFrame#playerControlsBar {
-    background-color: #0A1712;
-    border: 1px solid #173126;
-    border-radius: 10px;
-}
-QLabel#appTitle {
-    color: #ECFDF5;
-    font-size: 20px;
-    font-weight: 700;
-}
-QLabel#appSubtitle {
-    color: #8DB5A2;
-    font-size: 12px;
-}
-QLabel#eyebrow {
-    color: #6F9986;
-    font-size: 11px;
-    font-weight: 700;
-    letter-spacing: 0.8px;
-}
-QLabel#previewTitle {
-    color: #ECFDF5;
-    font-size: 14px;
-    font-weight: 600;
-}
-QLabel#previewSummary {
-    color: #8DB5A2;
-    font-size: 12px;
-}
-QLabel#previewMeta {
-    color: #6F9986;
-    font-size: 11px;
-}
-QLabel#emptyState {
-    color: #6F9986;
-    font-size: 13px;
-}
-QLabel#timeLabel {
-    color: #8DB5A2;
-    font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
-    font-size: 11px;
-}
-QLabel#playerInfo {
-    color: #6F9986;
-    font-size: 11px;
-}
-QLabel#playerStateBadge {
-    background-color: #132A21;
-    color: #8DB5A2;
-    border: 1px solid #224738;
-    border-radius: 8px;
-    padding: 4px 10px;
-    font-size: 11px;
-    font-weight: 600;
-}
-QLineEdit#urlInput {
-    background-color: #081410;
-    color: #ECFDF5;
-    border: 1px solid #1F3E31;
-    border-radius: 10px;
-    padding: 10px 14px;
-    font-size: 13px;
-    selection-background-color: #15803D;
-}
-QLineEdit#urlInput:focus {
-    border: 1px solid #22C55E;
-}
-QLineEdit#sourceUrlLine {
-    background-color: #081410;
-    color: #D1E7DC;
-    border: 1px solid #1F3E31;
-    border-radius: 7px;
-    padding: 6px 10px;
-    font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
-    font-size: 11px;
-    selection-background-color: #15803D;
-}
-QComboBox#playerSourceCombo {
-    background-color: #081410;
-    color: #ECFDF5;
-    border: 1px solid #1F3E31;
-    border-radius: 8px;
-    padding: 6px 10px;
-    font-size: 12px;
-}
-QComboBox#playerSourceCombo:focus {
-    border: 1px solid #22C55E;
-}
-QComboBox#playerSourceCombo:disabled {
-    color: #527364;
-    border-color: #162E24;
-}
-QComboBox#playerSourceCombo QAbstractItemView {
-    background-color: #081410;
-    color: #ECFDF5;
-    border: 1px solid #1F3E31;
-    selection-background-color: #15803D;
-    selection-color: #FFFFFF;
-}
-QPushButton#primaryBtn, QPushButton#playerPrimaryBtn {
-    background-color: #15803D;
-    color: #FFFFFF;
-    border: none;
-    border-radius: 10px;
-    padding: 10px 20px;
-    font-size: 13px;
-    font-weight: 600;
-}
-QPushButton#playerPrimaryBtn {
-    border-radius: 8px;
-    padding: 7px 14px;
-    font-size: 12px;
-}
-QPushButton#primaryBtn:hover, QPushButton#playerPrimaryBtn:hover {
-    background-color: #16A34A;
-}
-QPushButton#primaryBtn:pressed, QPushButton#playerPrimaryBtn:pressed {
-    background-color: #166534;
-}
-QPushButton#primaryBtn:disabled, QPushButton#playerPrimaryBtn:disabled {
-    background-color: #1B3127;
-    color: #6B8E7C;
-}
-QPushButton#secondaryBtn {
-    background-color: #132A21;
-    color: #D1E7DC;
-    border: 1px solid #224738;
-    border-radius: 10px;
-    padding: 10px 16px;
-    font-size: 13px;
-    font-weight: 500;
-}
-QPushButton#secondaryBtn:hover {
-    background-color: #1B3B2E;
-    color: #ECFDF5;
-}
-QPushButton#smallBtn, QPushButton#playerBtn, QPushButton#playerToggleBtn, QPushButton#playerFsBtn {
-    background-color: #132A21;
-    color: #D1E7DC;
-    border: 1px solid #224738;
-    border-radius: 7px;
-    padding: 5px 11px;
-    font-size: 11px;
-    font-weight: 600;
-}
-QPushButton#playerBtn, QPushButton#playerToggleBtn, QPushButton#playerFsBtn {
-    border-radius: 8px;
-    padding: 7px 12px;
-    font-size: 12px;
-}
-QPushButton#smallBtn:hover, QPushButton#playerBtn:hover, QPushButton#playerToggleBtn:hover, QPushButton#playerFsBtn:hover {
-    background-color: #1B3B2E;
-    border-color: #2E604C;
-    color: #ECFDF5;
-}
-QPushButton#smallBtn:disabled, QPushButton#playerBtn:disabled, QPushButton#playerToggleBtn:disabled, QPushButton#playerFsBtn:disabled {
-    color: #527364;
-    border-color: #162E24;
-}
-QPushButton#playerToggleBtn:checked {
-    background-color: #450A18;
-    color: #FDA4AF;
-    border: 1px solid #E11D48;
-}
-QPushButton#playerFsBtn:checked {
-    background-color: #163327;
-    color: #ECFDF5;
-    border: 1px solid #22C55E;
-}
-QPushButton#smallPrimaryBtn {
-    background-color: #15803D;
-    color: #FFFFFF;
-    border: 1px solid #16A34A;
-    border-radius: 7px;
-    padding: 5px 11px;
-    font-size: 11px;
-    font-weight: 600;
-}
-QPushButton#smallPrimaryBtn:hover {
-    background-color: #16A34A;
-}
-QPushButton#smallPrimaryBtn:pressed {
-    background-color: #166534;
-}
-QPushButton#tabBtn {
-    background-color: transparent;
-    color: #86A898;
-    border: 1px solid transparent;
-    border-radius: 8px;
-    padding: 6px 14px;
-    font-size: 12px;
-    font-weight: 600;
-}
-QPushButton#tabBtn:hover {
-    color: #ECFDF5;
-    background-color: #132A21;
-}
-QPushButton#tabBtn:checked {
-    background-color: #163327;
-    color: #ECFDF5;
-    border: 1px solid #285744;
-}
-QSlider#seekSlider::groove:horizontal, QSlider#volumeSlider::groove:horizontal {
-    background: #173126;
-    height: 6px;
-    border-radius: 3px;
-}
-QSlider#seekSlider::sub-page:horizontal, QSlider#volumeSlider::sub-page:horizontal {
-    background: #16A34A;
-    border-radius: 3px;
-}
-QSlider#seekSlider::handle:horizontal, QSlider#volumeSlider::handle:horizontal {
-    background: #22C55E;
-    border: 1px solid #15803D;
-    width: 14px;
-    height: 14px;
-    margin: -4px 0;
-    border-radius: 7px;
-}
-QSlider#seekSlider::handle:horizontal:hover, QSlider#volumeSlider::handle:horizontal:hover {
-    background: #4ADE80;
-}
-QProgressBar#scanProgress {
-    background-color: #132A21;
-    border: none;
-    border-radius: 2px;
-}
-QProgressBar#scanProgress::chunk {
-    background-color: #22C55E;
-    border-radius: 2px;
-}
-QScrollArea#sourcesScroll, QScrollArea#libraryScroll, QScrollArea#settingsScroll {
-    background-color: transparent;
-    border: none;
-}
-QWidget#sourcesContainer, QWidget#libraryContainer, QWidget#settingsContainer {
-    background-color: transparent;
-}
-QFrame#sidebar {
-    background-color: #0A1712;
-    border: 1px solid #173126;
-    border-radius: 14px;
-}
-QPushButton#navBtn {
-    background-color: transparent;
-    color: #8DB5A2;
-    border: 1px solid transparent;
-    border-radius: 9px;
-    padding: 10px 14px;
-    text-align: left;
-    font-size: 13px;
-    font-weight: 600;
-}
-QPushButton#navBtn:hover {
-    background-color: #132A21;
-    color: #ECFDF5;
-}
-QPushButton#navBtn:checked {
-    background-color: #163327;
-    color: #ECFDF5;
-    border: 1px solid #22C55E;
-}
-QPushButton#nowPlayingBtn {
-    background-color: #0E3A2A;
-    color: #6EE7B7;
-    border: 1px solid #10B981;
-    border-radius: 9px;
-    padding: 9px 12px;
-    text-align: left;
-    font-size: 12px;
-    font-weight: 600;
-}
-QPushButton#nowPlayingBtn:hover {
-    background-color: #164E38;
-    color: #ECFDF5;
-}
-QSpinBox#settingsSpin {
-    background-color: #081410;
-    color: #ECFDF5;
-    border: 1px solid #1F3E31;
-    border-radius: 8px;
-    padding: 5px 8px;
-    font-size: 12px;
-    font-weight: 600;
-    min-width: 58px;
-}
-QSpinBox#settingsSpin:focus {
-    border: 1px solid #22C55E;
-}
-QPushButton#stepperBtn {
-    background-color: #132A21;
-    color: #ECFDF5;
-    border: 1px solid #224738;
-    border-radius: 7px;
-    font-size: 14px;
-    font-weight: 700;
-    min-width: 28px;
-    max-width: 28px;
-    min-height: 28px;
-    max-height: 28px;
-    padding: 0px;
-}
-QPushButton#stepperBtn:hover {
-    background-color: #1B3B2E;
-    border-color: #22C55E;
-}
-QFrame#libraryToolbar {
-    background-color: #091510;
-    border: 1px solid #162E24;
-    border-radius: 10px;
-}
-QLabel#libraryCountPill {
-    background-color: #10241C;
-    color: #8DB5A2;
-    border: 1px solid #1C3A2D;
-    border-radius: 8px;
-    padding: 4px 10px;
-    font-size: 11px;
-    font-weight: 600;
-}
-QPushButton#watchedActiveBtn {
-    background-color: #064E3B;
-    color: #6EE7B7;
-    border: 1px solid #10B981;
-    border-radius: 7px;
-    padding: 5px 10px;
-    font-size: 11px;
-    font-weight: 600;
-}
-QPushButton#watchedActiveBtn:hover {
-    background-color: #065F46;
-    color: #ECFDF5;
-}
-QFrame#libraryCard, QFrame#libraryGroupCard {
-    background-color: #0A1712;
-    border: 1px solid #173126;
-    border-radius: 10px;
-}
-QFrame#libraryCard:hover, QFrame#libraryGroupCard:hover {
-    background-color: #0F221A;
-    border: 1px solid #22C55E;
-}
-QLabel#librarySectionTitle {
-    color: #6F9986;
-    font-size: 11px;
-    font-weight: 700;
-    letter-spacing: 0.8px;
-}
-QLineEdit#librarySearch {
-    background-color: #081410;
-    color: #ECFDF5;
-    border: 1px solid #1F3E31;
-    border-radius: 8px;
-    padding: 6px 10px;
-    font-size: 12px;
-    selection-background-color: #15803D;
-}
-QLineEdit#librarySearch:focus {
-    border: 1px solid #22C55E;
-}
-QComboBox#libraryCombo {
-    background-color: #081410;
-    color: #ECFDF5;
-    border: 1px solid #1F3E31;
-    border-radius: 8px;
-    padding: 5px 10px;
-    font-size: 11px;
-}
-QComboBox#libraryCombo:hover {
-    border-color: #285744;
-}
-QComboBox#libraryCombo:focus {
-    border: 1px solid #22C55E;
-}
-QComboBox#libraryCombo QAbstractItemView {
-    background-color: #081410;
-    color: #ECFDF5;
-    border: 1px solid #1F3E31;
-    selection-background-color: #15803D;
-    selection-color: #FFFFFF;
-}
-QPlainTextEdit#reportView {
-    background-color: #081410;
-    color: #D1E7DC;
-    border: 1px solid #1F3E31;
-    border-radius: 10px;
-    padding: 12px;
-    font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
-    font-size: 12px;
-    selection-background-color: #15803D;
-}
-QScrollBar:vertical {
-    background: #07120E;
-    width: 8px;
-    border-radius: 4px;
-}
-QScrollBar::handle:vertical {
-    background: #224738;
-    border-radius: 4px;
-    min-height: 24px;
-}
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
-    height: 0px;
-}
-"""
+DARK_GREEN_STYLESHEET = build_stylesheet(
+    get_theme_palette(DEFAULT_THEME_ID, DEFAULT_THEME_MODE)
+)
 
 DARK_STYLESHEET = DARK_GREEN_STYLESHEET
 
-_STATUS_PILL_STYLES: dict[str, tuple[str, str, str]] = {
-    "Ready": ("#132A21", "#8DB5A2", "#224738"),
-    "Scanning": ("#0E3A2A", "#6EE7B7", "#10B981"),
-    ExtractionStatus.SUCCESS.value: ("#064E3B", "#6EE7B7", "#10B981"),
-    ExtractionStatus.PARTIAL_STREAM_ONLY.value: ("#3F2A08", "#FCD34D", "#B45309"),
-    ExtractionStatus.FAILED_DRM_PROTECTED.value: ("#450A18", "#FDA4AF", "#E11D48"),
-    ExtractionStatus.NO_VIDEO_FOUND.value: ("#132A21", "#B7D4C5", "#2E5443"),
-}
+_STATUS_PILL_STYLES: dict[str, tuple[str, str, str]] = status_pill_styles(
+    get_theme_palette(DEFAULT_THEME_ID, DEFAULT_THEME_MODE)
+)
 
 
 class ThumbnailPreview(QLabel):
@@ -533,10 +103,21 @@ class ThumbnailPreview(QLabel):
         super().__init__(parent)
         self.setFixedSize(THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT)
         self.has_image = False
+        self._last_placeholder_message: str | None = "Video thumbnail preview"
+        self._last_thumbnail_args: tuple[bytes, str | None, str] | None = None
         self.set_placeholder("Video thumbnail preview")
 
-    def set_placeholder(self, message: str = "Video thumbnail preview") -> None:
+    def set_placeholder(
+        self,
+        message: str = "Video thumbnail preview",
+        *,
+        palette: ThemePalette | None = None,
+    ) -> None:
+        pal = palette or get_active_palette()
         self.has_image = False
+        self._last_placeholder_message = message
+        self._last_thumbnail_args = None
+
         canvas = QPixmap(THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT)
         canvas.fill(Qt.GlobalColor.transparent)
 
@@ -548,14 +129,14 @@ class ThumbnailPreview(QLabel):
         painter.setClipPath(clip)
 
         grad = QLinearGradient(0, 0, THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT)
-        grad.setColorAt(0.0, QColor("#0F241B"))
-        grad.setColorAt(1.0, QColor("#07120E"))
+        grad.setColorAt(0.0, QColor(pal.placeholder_grad_start))
+        grad.setColorAt(1.0, QColor(pal.placeholder_grad_end))
         painter.fillRect(0, 0, THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT, grad)
 
         # Subtle center play circle
         cx, cy = THUMBNAIL_WIDTH // 2, THUMBNAIL_HEIGHT // 2 - 12
-        painter.setBrush(QColor("#132A21"))
-        painter.setPen(QPen(QColor("#234B3B"), 1.2))
+        painter.setBrush(QColor(pal.bg_elevated))
+        painter.setPen(QPen(QColor(pal.border_elevated), 1.2))
         painter.drawEllipse(cx - 20, cy - 20, 40, 40)
 
         triangle = QPolygonF(
@@ -565,11 +146,11 @@ class ThumbnailPreview(QLabel):
                 QPointF(cx + 9, cy),
             ]
         )
-        painter.setBrush(QColor("#22C55E"))
+        painter.setBrush(QColor(pal.accent_bright))
         painter.setPen(Qt.PenStyle.NoPen)
         painter.drawPolygon(triangle)
 
-        painter.setPen(QColor("#6F9986"))
+        painter.setPen(QColor(pal.text_muted))
         font = QFont(self.font())
         font.setPointSize(9)
         painter.setFont(font)
@@ -581,7 +162,7 @@ class ThumbnailPreview(QLabel):
 
         painter.setClipping(False)
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.setPen(QPen(QColor("#1B382C"), 1.2))
+        painter.setPen(QPen(QColor(pal.border_card), 1.2))
         painter.drawRoundedRect(1, 1, THUMBNAIL_WIDTH - 2, THUMBNAIL_HEIGHT - 2, 12, 12)
         painter.end()
 
@@ -593,15 +174,20 @@ class ThumbnailPreview(QLabel):
         *,
         badge_text: str | None = None,
         empty_message: str = "No thumbnail available",
+        palette: ThemePalette | None = None,
     ) -> bool:
         if not data or not is_safe_image_bytes(data):
-            self.set_placeholder(empty_message)
+            self.set_placeholder(empty_message, palette=palette)
             return False
 
         raw = QPixmap()
         if not raw.loadFromData(data) or raw.isNull():
-            self.set_placeholder(empty_message)
+            self.set_placeholder(empty_message, palette=palette)
             return False
+
+        pal = palette or get_active_palette()
+        self._last_thumbnail_args = (data, badge_text, empty_message)
+        self._last_placeholder_message = None
 
         scaled = raw.scaled(
             THUMBNAIL_WIDTH,
@@ -648,7 +234,7 @@ class ThumbnailPreview(QLabel):
 
         painter.setClipping(False)
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.setPen(QPen(QColor("#224738"), 1.2))
+        painter.setPen(QPen(QColor(pal.border_elevated), 1.2))
         painter.drawRoundedRect(1, 1, THUMBNAIL_WIDTH - 2, THUMBNAIL_HEIGHT - 2, 12, 12)
         painter.end()
 
@@ -656,13 +242,26 @@ class ThumbnailPreview(QLabel):
         self.setPixmap(canvas)
         return True
 
+    def apply_theme(self, palette: ThemePalette | None = None) -> None:
+        """Re-render the current thumbnail or placeholder with the given ThemePalette."""
+        if self._last_thumbnail_args is not None:
+            data, badge_text, empty_message = self._last_thumbnail_args
+            self.set_thumbnail_bytes(
+                data,
+                badge_text=badge_text,
+                empty_message=empty_message,
+                palette=palette,
+            )
+        else:
+            self.set_placeholder(
+                self._last_placeholder_message or "Video thumbnail preview",
+                palette=palette,
+            )
 
-def _make_chip(text: str, bg: str, fg: str, border: str) -> QLabel:
+
+def _make_chip(text: str, object_name: str) -> QLabel:
     lbl = QLabel(text)
-    lbl.setStyleSheet(
-        f"background-color: {bg}; color: {fg}; border: 1px solid {border}; "
-        "border-radius: 6px; padding: 3px 8px; font-size: 11px; font-weight: 600;"
-    )
+    lbl.setObjectName(object_name)
     return lbl
 
 
@@ -710,26 +309,24 @@ class SourceCard(QFrame):
         top = QHBoxLayout()
         top.setSpacing(8)
 
-        if source.is_stream:
-            fmt_chip = _make_chip(source.media_format.value, "#3F2A08", "#FCD34D", "#B45309")
-        else:
-            fmt_chip = _make_chip(source.media_format.value, "#064E3B", "#6EE7B7", "#10B981")
+        fmt_chip = _make_chip(
+            source.media_format.value,
+            "chipStream" if source.is_stream else "chipDirect",
+        )
         top.addWidget(fmt_chip)
 
         res_chip = _make_chip(
             _short_resolution_label(source.resolution, source.media_format.value),
-            "#132A21",
-            "#D1E7DC",
-            "#224738",
+            "chipNeutral",
         )
         res_chip.setToolTip(source.resolution)
         top.addWidget(res_chip)
 
         hdr_text = _short_headers_label(source.required_headers)
-        if source.required_headers == "None":
-            hdr_chip = _make_chip(hdr_text, "#081410", "#8DB5A2", "#173126")
-        else:
-            hdr_chip = _make_chip(hdr_text, "#0E3A2A", "#A7F3D0", "#10B981")
+        hdr_chip = _make_chip(
+            hdr_text,
+            "chipHeaderNone" if source.required_headers == "None" else "chipHeaderReq",
+        )
         hdr_chip.setToolTip(source.required_headers)
         top.addWidget(hdr_chip)
 
@@ -843,10 +440,28 @@ class MainWindow(QMainWindow):
     ) -> None:
         super().__init__()
         self._allow_private_networks = allow_private_networks
+        self._settings_dir = (
+            Path(library_db_path).parent
+            if library_db_path is not None
+            else get_default_library_dir()
+        )
+        saved_settings = self._load_settings()
+        raw_theme_id = saved_settings.get("theme_id")
+        raw_theme_mode = saved_settings.get("theme_mode")
+        self._current_theme_id, self._current_theme_mode = normalize_theme_selection(
+            raw_theme_id if isinstance(raw_theme_id, str) else None,
+            raw_theme_mode if isinstance(raw_theme_mode, str) else None,
+        )
+        self._current_palette = get_theme_palette(
+            self._current_theme_id, self._current_theme_mode
+        )
+        set_active_palette(self._current_palette)
+        self._current_status_label = "Ready"
+
         self.setWindowTitle("Video Source Extractor")
         self.resize(1120, 740)
         self.setMinimumSize(900, 620)
-        self.setStyleSheet(DARK_GREEN_STYLESHEET)
+        self.setStyleSheet(build_stylesheet(self._current_palette))
 
         self._worker: ExtractionWorker | None = None
         self._update_check_worker: UpdateCheckWorker | None = None
@@ -874,17 +489,17 @@ class MainWindow(QMainWindow):
 
         brand_row = QHBoxLayout()
         brand_row.setSpacing(10)
-        brand_badge = QLabel()
-        brand_badge.setFixedSize(32, 32)
-        brand_badge.setPixmap(make_brand_badge_pixmap(32))
-        brand_row.addWidget(brand_badge, alignment=Qt.AlignmentFlag.AlignVCenter)
+        self.brand_badge = QLabel()
+        self.brand_badge.setFixedSize(32, 32)
+        self.brand_badge.setPixmap(make_brand_badge_pixmap(32, palette=self._current_palette))
+        brand_row.addWidget(self.brand_badge, alignment=Qt.AlignmentFlag.AlignVCenter)
 
         brand_text = QVBoxLayout()
         brand_text.setSpacing(1)
         brand_title = QLabel("Video Extractor")
-        brand_title.setStyleSheet("color: #ECFDF5; font-size: 14px; font-weight: 700;")
+        brand_title.setObjectName("brandTitle")
         brand_subtitle = QLabel("Media Library & Player")
-        brand_subtitle.setStyleSheet("color: #8DB5A2; font-size: 11px;")
+        brand_subtitle.setObjectName("brandSubtitle")
         brand_text.addWidget(brand_title)
         brand_text.addWidget(brand_subtitle)
         brand_row.addLayout(brand_text)
@@ -898,11 +513,11 @@ class MainWindow(QMainWindow):
         side_layout.addWidget(nav_eyebrow)
 
         self.library_tab_btn = QPushButton("Media Library")
-        self.library_tab_btn.setIcon(make_nav_icon("library", "#8DB5A2"))
+        self.library_tab_btn.setIcon(make_nav_icon("library", self._current_palette.text_secondary))
         self.extractor_tab_btn = QPushButton("Source Extractor")
-        self.extractor_tab_btn.setIcon(make_nav_icon("extractor", "#8DB5A2"))
+        self.extractor_tab_btn.setIcon(make_nav_icon("extractor", self._current_palette.text_secondary))
         self.settings_tab_btn = QPushButton("Settings")
-        self.settings_tab_btn.setIcon(make_nav_icon("settings", "#8DB5A2"))
+        self.settings_tab_btn.setIcon(make_nav_icon("settings", self._current_palette.text_secondary))
         self.nav_buttons = [
             self.library_tab_btn,
             self.extractor_tab_btn,
@@ -929,7 +544,7 @@ class MainWindow(QMainWindow):
         side_layout.addWidget(self.update_available_btn)
 
         self.now_playing_btn = QPushButton("Now Playing")
-        self.now_playing_btn.setIcon(make_nav_icon("play", "#6EE7B7"))
+        self.now_playing_btn.setIcon(make_nav_icon("play", self._current_palette.accent_soft_fg))
         self.now_playing_btn.setIconSize(QSize(14, 14))
         self.now_playing_btn.setObjectName("nowPlayingBtn")
         self.now_playing_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -1157,10 +772,67 @@ class MainWindow(QMainWindow):
 
         settings_title = QLabel("Settings")
         settings_title.setObjectName("appTitle")
-        settings_sub = QLabel("Configure your local media library, playback, and source extractor")
+        settings_sub = QLabel("Configure appearance, your local media library, playback, and source extractor")
         settings_sub.setObjectName("appSubtitle")
         settings_layout.addWidget(settings_title)
         settings_layout.addWidget(settings_sub)
+
+        # Card 0: Appearance Settings (Theme Pack + Dark/Light Mode)
+        appearance_card = QFrame()
+        appearance_card.setObjectName("card")
+        appearance_card.setMaximumWidth(780)
+        app_set_layout = QVBoxLayout(appearance_card)
+        app_set_layout.setContentsMargins(16, 14, 16, 14)
+        app_set_layout.setSpacing(10)
+
+        app_set_hdr = QLabel("APPEARANCE")
+        app_set_hdr.setObjectName("eyebrow")
+        app_set_layout.addWidget(app_set_hdr)
+        app_set_sub = QLabel("Choose from 10 color themes with dark and light modes")
+        app_set_sub.setObjectName("previewMeta")
+        app_set_layout.addWidget(app_set_sub)
+        app_set_layout.addWidget(make_divider())
+
+        mode_row = QHBoxLayout()
+        mode_row.setSpacing(8)
+        mode_lbl = QLabel("Color Mode")
+        mode_lbl.setObjectName("previewSummary")
+        mode_row.addWidget(mode_lbl)
+
+        self.active_theme_label = QLabel("")
+        self.active_theme_label.setObjectName("activeThemeBadge")
+        mode_row.addWidget(self.active_theme_label)
+        mode_row.addStretch(1)
+
+        self.dark_mode_btn = QPushButton("Dark")
+        self.dark_mode_btn.setObjectName("modeToggleBtn")
+        self.dark_mode_btn.setCheckable(True)
+        self.dark_mode_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.dark_mode_btn.clicked.connect(lambda: self.set_theme_mode("dark"))
+        mode_row.addWidget(self.dark_mode_btn)
+
+        self.light_mode_btn = QPushButton("Light")
+        self.light_mode_btn.setObjectName("modeToggleBtn")
+        self.light_mode_btn.setCheckable(True)
+        self.light_mode_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.light_mode_btn.clicked.connect(lambda: self.set_theme_mode("light"))
+        mode_row.addWidget(self.light_mode_btn)
+        app_set_layout.addLayout(mode_row)
+
+        theme_grid = QGridLayout()
+        theme_grid.setContentsMargins(0, 2, 0, 0)
+        theme_grid.setSpacing(10)
+        self.theme_buttons: dict[str, ThemeSwatchButton] = {}
+        for idx, theme_def in enumerate(list_themes()):
+            swatch = ThemeSwatchButton(theme_def, preview_mode=self._current_theme_mode)
+            swatch.clicked.connect(
+                lambda _checked=False, tid=theme_def.theme_id: self.set_theme(tid)
+            )
+            row_idx, col_idx = divmod(idx, 5)
+            theme_grid.addWidget(swatch, row_idx, col_idx)
+            self.theme_buttons[theme_def.theme_id] = swatch
+        app_set_layout.addLayout(theme_grid)
+        settings_layout.addWidget(appearance_card)
 
         # Card 1: Media Library Settings
         lib_settings_card = QFrame()
@@ -1393,6 +1065,7 @@ class MainWindow(QMainWindow):
 
         self._render_empty_sources("Paste a URL above and click Extract to inspect video sources.")
         self._refresh_settings_summary()
+        self.set_theme(self._current_theme_id, self._current_theme_mode, persist=False)
         self._switch_page(self.PAGE_LIBRARY)
 
         should_auto_check = (
@@ -1404,31 +1077,103 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(800, lambda: self.start_update_check(silent=True))
 
     @property
-    def _settings_file_path(self) -> Path:
-        return self.media_library.store.db_path.parent / "settings.json"
+    def current_theme_id(self) -> str:
+        """Return the active theme identifier."""
+        return self._current_theme_id
 
-    def _load_auto_update_setting(self) -> bool:
+    @property
+    def current_theme_mode(self) -> str:
+        """Return the active theme mode ('dark' or 'light')."""
+        return self._current_theme_mode
+
+    @property
+    def _settings_file_path(self) -> Path:
+        return self._settings_dir / "settings.json"
+
+    def _load_settings(self) -> dict[str, object]:
         try:
             if self._settings_file_path.is_file():
                 data = json.loads(self._settings_file_path.read_text(encoding="utf-8"))
-                if isinstance(data, dict) and "auto_check_updates" in data:
-                    return bool(data["auto_check_updates"])
+                if isinstance(data, dict):
+                    return data
         except (OSError, json.JSONDecodeError, ValueError):
             pass
-        return True
+        return {}
 
-    def _on_auto_update_toggled(self, enabled: bool) -> None:
+    def _save_settings(self, updates: dict[str, object]) -> None:
         try:
-            payload: dict[str, object] = {}
-            if self._settings_file_path.is_file():
-                existing = json.loads(self._settings_file_path.read_text(encoding="utf-8"))
-                if isinstance(existing, dict):
-                    payload.update(existing)
-            payload["auto_check_updates"] = bool(enabled)
+            payload = self._load_settings()
+            payload.update(updates)
             self._settings_file_path.parent.mkdir(parents=True, exist_ok=True)
             self._settings_file_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
         except (OSError, json.JSONDecodeError, ValueError):
             pass
+
+    def _load_auto_update_setting(self) -> bool:
+        data = self._load_settings()
+        if "auto_check_updates" in data:
+            return bool(data["auto_check_updates"])
+        return True
+
+    def _on_auto_update_toggled(self, enabled: bool) -> None:
+        self._save_settings({"auto_check_updates": bool(enabled)})
+
+    def set_theme(
+        self,
+        theme_id: str,
+        mode: str | None = None,
+        *,
+        persist: bool = True,
+    ) -> ThemePalette:
+        """Apply a theme and optional mode across the entire GUI, optionally persisting to settings.json."""
+        target_mode = self._current_theme_mode if mode is None else mode
+        clean_id, clean_mode = normalize_theme_selection(theme_id, target_mode)
+        palette = get_theme_palette(clean_id, clean_mode)
+
+        self._current_theme_id = clean_id
+        self._current_theme_mode = clean_mode
+        self._current_palette = palette
+        set_active_palette(palette)
+
+        self.setStyleSheet(build_stylesheet(palette))
+        self.brand_badge.setPixmap(make_brand_badge_pixmap(32, palette=palette))
+        self.library_tab_btn.setIcon(make_nav_icon("library", palette.text_secondary))
+        self.extractor_tab_btn.setIcon(make_nav_icon("extractor", palette.text_secondary))
+        self.settings_tab_btn.setIcon(make_nav_icon("settings", palette.text_secondary))
+        self.now_playing_btn.setIcon(make_nav_icon("play", palette.accent_soft_fg))
+        self._set_status_pill(self._current_status_label)
+
+        self.thumbnail_preview.apply_theme(palette)
+        self.media_library.apply_theme(palette)
+        self.media_player.apply_theme(palette)
+        for checkbox in self.findChildren(ModernCheckBox):
+            checkbox.update()
+
+        self.dark_mode_btn.blockSignals(True)
+        self.dark_mode_btn.setChecked(clean_mode == "dark")
+        self.dark_mode_btn.blockSignals(False)
+
+        self.light_mode_btn.blockSignals(True)
+        self.light_mode_btn.setChecked(clean_mode == "light")
+        self.light_mode_btn.blockSignals(False)
+
+        mode_label = "Dark" if palette.is_dark else "Light"
+        self.active_theme_label.setText(f"{palette.name} • {mode_label}")
+
+        for tid, swatch in self.theme_buttons.items():
+            swatch.blockSignals(True)
+            swatch.setChecked(tid == clean_id)
+            swatch.set_preview_mode(clean_mode)
+            swatch.blockSignals(False)
+
+        if persist:
+            self._save_settings({"theme_id": clean_id, "theme_mode": clean_mode})
+
+        return palette
+
+    def set_theme_mode(self, mode: str, *, persist: bool = True) -> ThemePalette:
+        """Switch between 'dark' and 'light' mode while keeping the current theme."""
+        return self.set_theme(self._current_theme_id, mode, persist=persist)
 
     def start_update_check(self, *, silent: bool = False) -> None:
         """Check GitHub Releases in a background thread for a newer app version."""
@@ -1536,7 +1281,16 @@ class MainWindow(QMainWindow):
         self.update_status_label.setText(f"Update failed: {err_msg}")
 
     def _set_status_pill(self, label: str) -> None:
-        bg, fg, border = _STATUS_PILL_STYLES.get(label, ("#132A21", "#D1E7DC", "#224738"))
+        self._current_status_label = label
+        styles = status_pill_styles(self._current_palette)
+        bg, fg, border = styles.get(
+            label,
+            (
+                self._current_palette.bg_elevated,
+                self._current_palette.text_body,
+                self._current_palette.border_elevated,
+            ),
+        )
         self.status_pill.setText(label)
         self.status_pill.setStyleSheet(
             f"background-color: {bg}; color: {fg}; border: 1px solid {border}; "
@@ -1732,14 +1486,14 @@ class MainWindow(QMainWindow):
             t_layout.setSpacing(6)
 
             hdr = QLabel("Troubleshooting / Next Steps")
-            hdr.setStyleSheet("color: #ECFDF5; font-size: 12px; font-weight: 700;")
+            hdr.setObjectName("troubleshootTitle")
             t_layout.addWidget(hdr)
 
             if result.status == ExtractionStatus.PARTIAL_STREAM_ONLY and result.sources:
                 msg = QLabel(
                     "Direct .mp4 download was unavailable; use yt-dlp or ffmpeg with the captured stream manifest."
                 )
-                msg.setStyleSheet("color: #8DB5A2; font-size: 11px;")
+                msg.setObjectName("troubleshootText")
                 msg.setWordWrap(True)
                 t_layout.addWidget(msg)
 
@@ -1761,13 +1515,13 @@ class MainWindow(QMainWindow):
             elif result.status == ExtractionStatus.FAILED_DRM_PROTECTED:
                 details = "\n".join(f"• {s.detail}" for s in result.drm_signals) or "Protected stream detected."
                 msg = QLabel(details + "\nDRM circumvention is not supported.")
-                msg.setStyleSheet("color: #FDA4AF; font-size: 11px;")
+                msg.setObjectName("troubleshootDanger")
                 msg.setWordWrap(True)
                 t_layout.addWidget(msg)
             else:
                 notes_txt = "\n".join(f"• {n}" for n in result.notes) if result.notes else "No media streams detected."
                 msg = QLabel(notes_txt)
-                msg.setStyleSheet("color: #8DB5A2; font-size: 11px;")
+                msg.setObjectName("troubleshootText")
                 msg.setWordWrap(True)
                 t_layout.addWidget(msg)
 
