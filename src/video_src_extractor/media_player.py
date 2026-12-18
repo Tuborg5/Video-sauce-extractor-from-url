@@ -44,6 +44,13 @@ from .security import (
     safe_sync_open_stream,
     validate_safe_url,
 )
+from .themes import (
+    ThemePalette,
+    build_fullscreen_fallback_stylesheet,
+    build_stylesheet,
+    get_active_palette,
+    get_theme_palette,
+)
 
 SEEK_STEP_MS = 10_000
 FULLSCREEN_CONTROLS_HIDE_DELAY_MS = 5_000
@@ -90,44 +97,7 @@ _VIDEO_FILE_FILTER = (
     "Video & Audio Files (*.mp4 *.webm *.mov *.mkv *.m4v *.avi *.m3u8 *.mp3 *.wav);;All Files (*)"
 )
 
-_FALLBACK_FULLSCREEN_STYLESHEET = """
-QWidget#fullscreenHost, QWidget#playerSurface {
-    background-color: #07120E;
-    color: #ECFDF5;
-}
-QFrame#videoFrame {
-    background-color: #040B08;
-    border: 1px solid #1B382C;
-    border-radius: 10px;
-}
-QFrame#playerControlsBar {
-    background-color: #0A1712;
-    border: 1px solid #173126;
-    border-radius: 10px;
-}
-QPushButton#playerPrimaryBtn {
-    background-color: #15803D;
-    color: #FFFFFF;
-    border: none;
-    border-radius: 8px;
-    padding: 7px 14px;
-    font-size: 12px;
-    font-weight: 600;
-}
-QPushButton#playerBtn, QPushButton#playerToggleBtn, QPushButton#playerFsBtn {
-    background-color: #132A21;
-    color: #D1E7DC;
-    border: 1px solid #224738;
-    border-radius: 8px;
-    padding: 7px 12px;
-    font-size: 12px;
-    font-weight: 600;
-}
-QLabel#timeLabel {
-    color: #8DB5A2;
-    font-size: 11px;
-}
-"""
+_FALLBACK_FULLSCREEN_STYLESHEET = build_fullscreen_fallback_stylesheet(get_theme_palette())
 
 
 def format_time_ms(ms: int) -> str:
@@ -1291,7 +1261,7 @@ class MediaPlayerWidget(QWidget):
         if top_win is not None:
             host_style = top_win.styleSheet()
         if not host_style:
-            host_style = _FALLBACK_FULLSCREEN_STYLESHEET
+            host_style = build_fullscreen_fallback_stylesheet(get_active_palette())
 
         fs_win = _FullscreenPlayerWindow(self)
         fs_win.setStyleSheet(host_style)
@@ -1346,6 +1316,11 @@ class MediaPlayerWidget(QWidget):
     def toggle_fullscreen(self) -> None:
         """Toggle between docked and fullscreen player mode."""
         self.set_fullscreen(not self.is_fullscreen())
+
+    def apply_theme(self, palette: ThemePalette) -> None:
+        """Update the fullscreen window stylesheet if currently detached."""
+        if self._fullscreen_window is not None:
+            self._fullscreen_window.setStyleSheet(build_stylesheet(palette))
 
     def set_fullscreen_hide_delay_ms(self, delay_ms: int) -> None:
         """Update the fullscreen controls inactivity timeout in milliseconds."""
